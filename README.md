@@ -4,65 +4,79 @@
 > 它需要你时,光会转向你。
 
 <p align="center">
-  <img src="assets/states.png" alt="Beacon's six states — working, asking, idle, done, confused, resting" width="860">
+  <img src="assets/states@2x.png" alt="Beacon's six states — working, asking, idle, done, confused, resting" width="860">
 </p>
 
-A glass-domed lighthouse diorama that floats above all your windows (even
-fullscreen apps) and mirrors your **Claude Code** state in real time. Not a
-pet — **a tiny world whose weather is your agent's state**.
+A small dark glass lens, 112 pt across, that floats above all your windows
+(even fullscreen apps) and mirrors your **Claude Code** state in real time.
+Inside it, one lighthouse stands on a low rock at sea at night. Not a pet and
+not a dashboard — **a calm object you read from the corner of your eye**.
 
-| Claude Code | In the dome |
+| Claude Code | In the lens |
 |---|---|
-| **working** | bright day — the lamp sweeps briskly, clouds hurry |
-| **asking** | **amber dusk — the beam stops and points AT YOU, pulsing; a signal flag hoists; a ship's bell rings** |
-| **idle** | golden hour — slow sweep, gulls drift through |
-| **done** | a rainbow over golden water |
-| **confused** | a squall — rain, lightning, the beam stutters |
-| **resting** | night — lamp off, stars out, one warm window in the cottage |
+| **working** | a near-black navy night; a soft white beam sweeps round once every 6 s |
+| **asking** | **black; the beam swings round, settles facing you, and lays an amber path of light across the water toward you. One bell.** |
+| **idle** | dark slate; one steady lamp and a crisp horizon. Completely still |
+| **done** | a crisp silver dawn along the horizon for a few seconds |
+| **confused** | a thin grey fog; the lamp stutters for a moment, then holds dim |
+| **resting** | no session open: lamp off, a few fixed stars, the lens dims and shrinks a little |
 
 ### The moment that matters — *asking*
 
-When Claude hits a question or a permission prompt, the dome falls to amber
-dusk, the lamp lights, a signal flag hoists, a ship's bell rings once — and
-the beam stops sweeping and **turns out of the glass toward you**. A
-lighthouse doing the one thing lighthouses do.
+When Claude hits a question or a permission prompt, the beam stops sweeping,
+swings round and **settles facing you** on a spring, the lamp's halo tightens
+and heats up, and an amber path of light unrolls across the water straight
+down to you. The bezel warms right under it, and a ship's bell rings once, at
+the moment the beam faces you. Then it is still. No pulsing, no breathing, no
+repeating sound — just a faint shimmer on the water until you answer.
 
 <p align="center">
-  <img src="assets/asking.png" alt="The asking state — the beam turns to you" width="440">
+  <img src="assets/asking@2x.png" alt="The asking state — the beam turns to you and lays an amber path across the water" width="440">
 </p>
 
-### Several sessions at once — the fleet
+### Several sessions at once — markers on the bezel
 
-With two or more Claude Code sessions running, each one gets a small
-sailboat on the sea, its sail showing that session's own state (white =
-working, amber = asking). The dome still shows the overall mood; the boats
-tell you **which** session it is. When one starts asking, its boat sails to
-the front row, nearest you, under a glowing amber sail. **Click a boat** to
-jump straight to that session's terminal.
+With two or more Claude Code sessions open, each one gets a small capsule
+marker set into the lower arc of the bezel: a white capsule while it works, a
+short dim dot while it waits for you, amber when it needs you. The lens still
+shows the overall state; the markers tell you **which** session it is. When
+one starts asking, the whole row turns like a bezel ring until its marker
+sits at 6 o'clock, right under the amber path, so beam, path and marker all
+point the same way. **Hover** a marker to see its folder, **click** it to jump
+straight to that session's terminal.
 
 <p align="center">
-  <img src="assets/fleet.png" alt="Three sessions: two working boats in the back, the asking one up front" width="440">
+  <img src="assets/fleet@2x.png" alt="Three sessions as markers on the bezel; the asking one sits at 6 o'clock under the light path, with its hover label" width="560">
 </p>
 
 ## Design
 
 1. **The metaphor is the function.** A lighthouse exists to signal
    "you're needed here." The asking moment isn't an emote — it's the
-   building doing the one thing lighthouses do.
-2. **Transitions are weather.** The entire palette (sky/sea/light)
-   crossfades over ~1.4s. Nothing swaps; dusk just falls.
-3. **A diorama, not a creature.** Calm-tech: glanceable from the corner of
-   your eye, zero neediness.
-4. **Light-background safety by construction.** Every glow lands on the sky
-   *inside* the dome. Nothing luminous ever touches your wallpaper, so it
-   can't ring or plate light onto a white page.
-5. **Reads your real agent state.** A small Claude Code hook
+   building doing the one thing lighthouses do: it turns its light on you.
+2. **Black first, one accent.** Every state is a near-black night; amber
+   means *asking* and appears nowhere else. Each state differs from every
+   other in at least two of brightness, the shape of the light and the kind
+   of motion, never by colour alone, so idle vs resting and working vs idle
+   read in peripheral vision.
+3. **Calm.** Idle and resting don't move at all (and cost no CPU: drawing
+   stops). Asking settles and goes still. States crossfade over 1.2 s, and
+   motion is springs settling, never a loop.
+4. **Never a false alarm.** Asking has to hold for a full second before the
+   lens reacts, so a prompt that resolves itself plays nothing. Asking again
+   within 30 s is a quiet entrance with no bell, and there is never more than
+   one bell a minute.
+5. **Light-background safety by construction.** Every glow is clipped to the
+   glass or the bezel. The only thing outside the object is a faint black
+   shadow, so it looks right over a white page, a dark terminal or a busy
+   wallpaper (a test checks every state for this).
+6. **Reads your real agent state.** A small Claude Code hook
    (`hooks/beacon_hook.py`) writes one JSON file per session to
    `~/.ai-desktop-toy/sessions/`; Beacon aggregates across concurrent
    sessions: asking is sticky, a transcript-freshness guard kills false
    "asking", and priority runs asking > confused > working > done > idle >
    resting. Every rule and timeout is in [docs/STATE_RULES.md](docs/STATE_RULES.md).
-6. **Precision over recall.** Only a real permission prompt or a question to
+7. **Precision over recall.** Only a real permission prompt or a question to
    you becomes *asking*, and only an API error ending the turn becomes
    *confused*; a failing test or an idle reminder never cries wolf. One false
    alarm and an ambient tool gets closed for good.
@@ -82,17 +96,21 @@ Claude Code sessions pick the hook up. If other hooks already write
 `~/.ai-desktop-toy/sessions/`, it leaves them in charge and changes nothing.
 To try it safely first: `python3 hooks/install.py --dry-run --settings <a copy>`.
 
-- **Drag** to move (position persists to `~/.beacon/window.json`)
-- **Click** = knock on the glass: it wobbles, gulls scatter — and if Claude
-  is asking, the click focuses the asking session's app. **Click a boat** to
-  focus that session instead
-- **Menu-bar lighthouse icon** (the reliable controls — an accessory window
-  never gets key focus on macOS): Show/Hide · **Tour mode** (auto-cycles all
-  six states, 6s each — watch the whole story hands-free) · Live ·
-  **Force state** submenu · **Sound** (all · alerts only · off, remembered)
-  · Quit. The current mode is ticked
-- Keys (`1-6` force, `0` live, `T` tour, `ESC` hide) exist but only work in
-  environments where the window can take focus
+- **Drag** to move (position persists to `~/.beacon/window.json`). It
+  starts in the bottom-right corner
+- **Click the lens** to jump to the session that needs you. With exactly one
+  session open, it jumps to that one; otherwise, when nothing is asking, a
+  click does nothing at all. **Click a marker** to jump to that session
+- **Hover a marker** to see its folder name and state. The row holds still
+  while your pointer is near, so a click lands on the marker you aimed at
+- **Menu-bar icon** (a small monochrome ring that mirrors the state; the
+  reliable controls, since an accessory window never gets key focus on
+  macOS): Show/Hide · Live · **Tour** (cycles all six states, 6 s each) ·
+  **Force state** submenu · **Sound** (alerts only — the default, one bell
+  when Claude needs you · all — plus a soft chime when a turn is done · off;
+  remembered) · Quit. The current mode is ticked
+- Keys (`1-6` force working, asking, idle, done, confused, resting; `0` live,
+  `T` tour, `ESC` hide) exist but only work where the window can take focus
 
 ## Stopping it
 
@@ -103,20 +121,25 @@ pkill -f beacon.py
 ## Files
 
 ```
-beacon.py   everything: state detection, sound synth, palettes, renderer,
-            widget. Stdlib + PySide6 (+ pyobjc on macOS to float above all).
+beacon.py   everything: state detection, sound synth, palettes, the lens
+            animation, renderer, widget. Stdlib + PySide6 (+ pyobjc on macOS
+            to float above all).
 docs/       STATE_RULES.md — what triggers each state, and every timeout
 hooks/      beacon_hook.py (the Claude Code hook, stdlib only) + install.py
 run.sh      launcher
 tools/      render_shots.py — regenerates the README images offscreen
-tests/      headless tests: detection, fleet, hook, installer (pytest)
+            bench_render.py — measures the cost of a frame (about 1 ms)
+tests/      headless tests: detection, markers, clicks, the asking entrance,
+            sound, glow safety, hook, installer (pytest)
 assets/     the rendered state images
 ~/.beacon/  its own prefs + generated sounds (the only place it writes)
 ```
 
-Run the tests with `python3 -m pytest tests/` (needs `pip install pytest`).
+Run the tests with `QT_QPA_PLATFORM=offscreen python3 -m pytest tests/`
+(needs `pip install pytest`).
 
 ## If this were a real product (next)
 
-- A foghorn easter egg on long-idle nights.
-- Seasons: the dome's weather drifts with your local time of day.
+- The question itself in the hover label ("Bash: npm run build"), since the
+  hook already records it.
+- A light-mode bezel for people who keep a white desktop.
