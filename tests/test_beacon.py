@@ -1,10 +1,12 @@
-"""Headless tests: state detection, fleet layout, sounds, the hook, the installer.
+"""Headless tests: state detection, the lens (palettes, markers, clicks, the
+asking entrance, sound), offscreen rendering, the hook and the installer.
 
 Run:  python3 -m pytest tests/
 """
 import importlib.util
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -303,50 +305,330 @@ def test_transcript_tail_is_cached_by_signature(sessions):
     assert len(B._tail_cache) == 1
 
 
-# -------------------------------------------------------------------- fleet
-def _recs(*states):
-    return [{"_key": f"s{i}", "effective_state": st} for i, st in enumerate(states)]
+# ---------------------------------------------------------------- palettes
+def test_every_state_has_a_complete_palette():
+    keys = set(B.PALETTES["working"])
+    assert set(B.PALETTES) == set(B.STATES)
+    for st, pal in B.PALETTES.items():
+        assert set(pal) == keys, st
+        assert pal["name"] == st
+        for k in B.COLOUR_KEYS:
+            assert len(pal[k]) == 3 and all(0 <= c <= 255 for c in pal[k]), (st, k)
 
 
-def test_single_session_has_no_fleet():
-    assert B.fleet_targets(_recs("working")) == {}
+def test_amber_belongs_to_asking_only():
+    for st, pal in B.PALETTES.items():
+        has_amber = any(pal[k] == B.AMBER for k in B.COLOUR_KEYS)
+        assert has_amber == (st == "asking"), st
+        if st != "asking":
+            assert pal["warm"] == pal["path_a"] == pal["flare"] == 0
 
 
-def test_asking_boat_sails_to_the_front_row():
-    t = B.fleet_targets(_recs("working", "asking", "idle"))
-    assert len(t) == 3
-    assert t["s1"][1] == B._FRONT_Y and t["s1"][2] > t["s0"][2]   # nearer + bigger
-    assert t["s0"][1] == t["s2"][1] == B._BACK_Y
+def test_crossfade_into_asking_passes_through_grey():
+    src = B.PALETTES["working"]
+    mid = B.fade_palette(src, "asking", B.NEUTRAL_S)        # the neutral keyframe
+    for k in B.COLOUR_KEYS:
+        r, g, b = mid[k]
+        assert abs(r - g) < 1e-6 and abs(g - b) < 1e-6, k
+    assert B.fade_palette(src, "asking", B.CROSSFADE_S) == B.PALETTES["asking"]
+    assert B.fade_palette(src, "idle", 0.6)["name"] == ""   # mid-fade is never cached
 
 
-def test_fleet_cap_never_drops_an_asking_session():
-    recs = _recs(*(["working"] * 7 + ["asking"]))
-    t = B.fleet_targets(recs)
-    assert len(t) == B.MAX_BOATS and "s7" in t
+def test_a_crossfade_restarted_midway_does_not_jump():
+    a = B.fade_palette(B.PALETTES["working"], "done", 0.5)
+    b = B.fade_palette(a, "idle", 0.0)                      # restart from the blend
+    for k in B.COLOUR_KEYS:
+        assert b[k] == pytest.approx(a[k])
 
 
-def test_boats_stay_inside_the_dome():
-    t = B.fleet_targets(_recs(*(["working"] * 2 + ["asking"] * 3)))
-    for x, y, s, _ in t.values():
-        for dx in (-10 * s, 10 * s):                    # hull ends
-            assert (x + dx - B.GCX) ** 2 + (y - B.GCY) ** 2 < B.GR ** 2
+# ---------------------------------------------------------------- markers
+def _fleet(*states):
+    return [{"_key": f"s{i}", "project": f"p{i}", "effective_state": st, "ts": float(i)}
+            for i, st in enumerate(states)]
 
 
-def test_step_fleet_fades_in_and_out():
-    boats = {}
-    tg = B.fleet_targets(_recs("working", "asking"))
+def _settled_row(fleet, lens_asking=None):
+    row = B.MarkerRow()
+    win = B.winning_asking(fleet)
+    asking = B.overall_state(fleet) == "asking" if lens_asking is None else lens_asking
+    row.sync(B.marker_sessions(fleet), asking, win["_key"] if win else None)
+    for _ in range(240):                                    # 4 s at 60 fps
+        row.step(1 / 60)
+    return row
+
+
+def _theta_deg(m):
+    """Marker angle from 6 o'clock in degrees; positive is toward 9 o'clock."""
+    return round(math.degrees(m.ang - B.DOWN), 3)
+
+
+@pytest.mark.parametrize("n,expected", [
+    (1, []), (2, [9, -9]), (3, [18, 0, -18]), (4, [27, 9, -9, -27]),
+    (5, [36, 18, 0, -18, -36]),
+])
+def test_markers_rest_centred_on_six_oclock(n, expected):
+    row = _settled_row(_fleet(*["working"] * n))
+    assert [_theta_deg(m) for m in row.visible()] == pytest.approx(expected, abs=0.01)
+
+
+@pytest.mark.parametrize("n", [2, 3, 4, 5])
+def test_asking_marker_turns_to_six_oclock(n):
+    for a in range(n):
+        states = ["working"] * n
+        states[a] = "asking"
+        row = _settled_row(_fleet(*states))
+        marks = row.visible()
+        assert [m.id for m in marks] == [f"s{i}" for i in range(n)]   # order kept
+        assert _theta_deg(marks[a]) == pytest.approx(0, abs=0.01)
+        for i, m in enumerate(marks):                       # never crosses, 18 deg apart
+            assert _theta_deg(m) == pytest.approx((a - i) * 18, abs=0.01)
+            assert abs(_theta_deg(m)) <= 72.01                # lower half of the bezel
+        assert marks[a].col == pytest.approx(B.AMBER, abs=0.5) and marks[a].length > 8.9
+
+
+def test_marker_positions_match_the_spec_table():
+    assert B.marker_pos(B.DOWN) == pytest.approx((75.0, 126.4))
+    assert B.marker_pos(B.DOWN + math.radians(18)) == pytest.approx((58.8, 123.8), abs=0.05)
+    assert B.marker_pos(B.DOWN - math.radians(36)) == pytest.approx((105.8, 116.4), abs=0.05)
+
+
+def test_asking_marker_waits_for_the_lens_to_arm():
+    row = _settled_row(_fleet("working", "asking", "working"), lens_asking=False)
+    m = row.marks["s1"]
+    assert m.state == "idle" and m.col == pytest.approx(B.QUIET, abs=0.5)
+    assert _theta_deg(m) == pytest.approx(0)                # row is centred anyway (n=3)
+
+
+def test_several_asking_sessions_turn_to_the_newest():
+    fleet = _fleet("asking", "working", "asking", "working")
+    fleet[0]["ts"] = 99.0                                   # s0 asked most recently
+    row = _settled_row(fleet)
+    assert _theta_deg(row.marks["s0"]) == pytest.approx(0, abs=0.01)
+
+
+def test_marker_cap_keeps_every_asking_session():
+    fleet = _fleet(*(["working"] * 7 + ["asking"]))
+    shown = B.marker_sessions(fleet)
+    assert len(shown) == B.MAX_MARKERS and "s7" in [r["_key"] for r in shown]
+    assert B.marker_sessions(_fleet("asking")) == []        # one session: no markers
+
+
+def test_marker_classes():
+    row = _settled_row(_fleet("working", "done", "asking", "confused", "idle"))
+    looks = {m.id: (m.col_a, m.length) for m in row.visible()}
+    assert looks["s0"] == looks["s1"] == looks["s3"] == pytest.approx((.6, 6.5), abs=.01)
+    assert looks["s2"] == pytest.approx((1.0, 9.0), abs=.01)
+    assert looks["s4"] == pytest.approx((.35, 3.5), abs=.01)
+
+
+def test_a_leaving_session_fades_then_the_row_recentres():
+    row = _settled_row(_fleet("working", "working", "working"))
+    row.sync(B.marker_sessions(_fleet("working", "working")), False, None)
+    row.step(0.3)
+    assert "s2" in row.order and 0 < row.marks["s2"].a < 1   # fading in place
+    for _ in range(240):
+        row.step(1 / 60)
+    assert row.order == ["s0", "s1"]
+    assert [_theta_deg(m) for m in row.visible()] == pytest.approx([9, -9], abs=0.01)
+
+
+def test_the_row_freezes_under_the_pointer():
+    row = _settled_row(_fleet("working", "working", "working"))
+    before = [m.ang for m in row.visible()]
+    row.frozen = True
+    fleet = _fleet("working", "working", "asking")
+    row.sync(B.marker_sessions(fleet), True, "s2")
+    for _ in range(120):
+        row.step(1 / 60)
+    assert [m.ang for m in row.visible()] == before          # did not turn
+    assert row.marks["s2"].col == pytest.approx(B.AMBER, abs=1)   # colours still ease
+    row.frozen = False
+    for _ in range(240):
+        row.step(1 / 60)
+    assert _theta_deg(row.marks["s2"]) == pytest.approx(0, abs=0.01)
+
+
+# ------------------------------------------------------- hit tests, clicks
+def test_hit_marker_ring_segment():
+    row = _settled_row(_fleet("working", "asking", "idle"))
+    marks = row.visible()
+    for m in marks:
+        x, y = B.marker_pos(m.ang)
+        assert B.hit_marker(x, y, marks) == m.id
+        x, y = B.marker_pos(m.ang + math.radians(8))           # inside +-8.5 deg
+        assert B.hit_marker(x, y, marks) == m.id
+    x, y = B.marker_pos(B.DOWN + math.radians(9))              # halfway between: nobody
+    assert B.hit_marker(x, y, marks) is None
+    assert B.hit_marker(75, 74 + 48, marks) is None            # on the glass
+    assert B.hit_marker(75, 74 + 65, marks) is None            # outside the click mask
+    assert B.hit_marker(75, 74 - 52.4, marks) is None          # 12 o'clock, no marker
+
+
+def test_press_target_prefers_markers_then_the_lens():
+    marks = _settled_row(_fleet("working", "asking")).visible()
+    x, y = B.marker_pos(marks[0].ang)
+    assert B.press_target(x, y, marks) == ("marker", "s0")
+    assert B.press_target(75, 74, marks) == ("lens", None)
+    assert B.press_target(75, 74 - 55, marks) == ("lens", None)   # bezel, no marker
+    assert B.press_target(3, 3, marks) == (None, None)
+
+
+def test_lens_click_model():
+    one = _fleet("working")
+    two = _fleet("working", "idle")
+    asking = _fleet("working", "asking", "asking")
+    asking[1]["ts"] = 50.0
+    assert B.lens_click_session("asking", asking)["_key"] == "s1"   # newest asking
+    assert B.lens_click_session("working", one)["_key"] == "s0"     # the only session
+    assert B.lens_click_session("working", two) is None             # nothing surprising
+    assert B.lens_click_session("resting", []) is None
+    assert B.lens_click_session("asking", two) is None              # forced asking, no data
+
+
+def test_click_on_a_marker_focuses_that_session_even_when_nothing_asks():
+    lens = B.Lens("working", _fleet("working", "idle", "working"))
+    assert lens.click_session("marker", "s1")["_key"] == "s1"
+    assert lens.click_session("lens", None) is None
+    assert lens.click_session(None, None) is None
+
+
+def test_label_text():
+    assert B.middle_ellipsis("short") == "short"
+    long = B.middle_ellipsis("a-really-long-project-folder-name")
+    assert len(long) == B.LABEL_MAX_CHARS and "…" in long
+    assert long.startswith("a-really-lo") and long.endswith("lder-name")
+    assert B.STATE_WORD["asking"] == "needs you" and B.STATE_WORD["confused"] == "error"
+
+
+# ------------------------------------------------- the asking entrance, sound
+def _run(lens, secs, now, dt=1 / 60, polls=None):
+    """Advance the lens `secs` seconds; polls = (want, fleet) every 0.5 s."""
+    t, next_poll = 0.0, 0.0
+    while t < secs - 1e-9:
+        if polls and t >= next_poll - 1e-9:
+            lens.poll(polls[0], polls[1], now + t)
+            next_poll += B.POLL_S
+        lens.tick(dt, now + t)
+        t += dt
+    return now + t
+
+
+def test_asking_arms_for_a_second_then_rings_once_when_the_beam_faces_you():
+    played = []
+    lens = B.Lens("working", _fleet("working", "working"))
+    lens.play = played.append
+    fleet = _fleet("working", "asking")
+    now = _run(lens, 1.0, 1000.0, polls=("asking", fleet))   # polls at 0 and 0.5 s
+    assert lens.shown == "working" and lens.row.marks["s1"].state == "idle"
+    now = _run(lens, 0.2, now, polls=("asking", fleet))      # third poll at 1.0 s
+    assert lens.shown == "asking"
+    assert not played                                         # not yet facing you
+    now = _run(lens, 3.0, now)
+    assert played == ["bell"]
+    assert abs(lens.A.phi - lens.A.target) < 0.01 and lens.A.path_p == 1
+    assert lens.A.sc == pytest.approx(1.04, abs=0.002)
+    _run(lens, 1.0, now)
+    assert played == ["bell"]                                 # no repeating sound
+    assert lens.frame_rate() == 30                            # settled: only the shimmer
+
+
+def test_a_prompt_answered_within_a_second_plays_nothing():
+    played = []
+    lens = B.Lens("working", _fleet("working"))
+    lens.play = played.append
+    now = _run(lens, 0.6, 1000.0, polls=("asking", _fleet("asking")))
+    _run(lens, 3.0, now, polls=("working", _fleet("working")))
+    assert lens.shown == "working" and played == []
+
+
+def test_asking_again_soon_is_quiet():
+    played = []
+    lens = B.Lens("working", _fleet("working"))
+    lens.play = played.append
+    lens.commit("asking", 1000.0)
+    _run(lens, 3.0, 1000.0)
+    lens.commit("working", 1003.0)
+    _run(lens, 2.0, 1003.0)
+    lens.commit("asking", 1010.0)                    # 7 s after the last one ended
+    assert lens.A.quiet and lens.A.sc_v == pytest.approx(0, abs=0.05)
+    _run(lens, 3.0, 1010.0)
+    assert played == ["bell"]                        # only the first entrance rang
+    assert abs(lens.A.phi - lens.A.target) < 0.01
+
+
+def test_no_bell_when_asking_ends_before_the_beam_faces_you():
+    played = []
+    lens = B.Lens("working", _fleet("working"))
+    lens.play = played.append
+    lens.A.phi = 0.5                                 # far round: the swing takes a while
+    lens.commit("asking", 1000.0)
+    _run(lens, 0.1, 1000.0)
+    lens.commit("working", 1000.1)
+    _run(lens, 3.0, 1000.1)
+    assert played == []
+
+
+def test_never_two_bells_within_a_minute():
+    played = []
+    lens = B.Lens("working", _fleet("working"))
+    lens.play = played.append
+    lens.commit("asking", 1000.0)
+    _run(lens, 3.0, 1000.0)
+    lens.commit("working", 1003.0)
+    lens.commit("asking", 1040.0)                    # full entrance (37 s later)...
+    assert not lens.A.quiet
+    _run(lens, 3.0, 1040.0)
+    assert played == ["bell"]                        # ...but the bell waits a minute
+
+
+def test_full_entrance_springs_the_object_once():
+    lens = B.Lens("working", _fleet("working"))
+    lens.commit("asking", 1000.0)
+    peak = 0.0
     for _ in range(60):
-        B.step_fleet(boats, tg, 1 / 30)
-    assert set(boats) == {"s0", "s1"} and all(b["a"] == 1.0 for b in boats.values())
-    for _ in range(60):
-        B.step_fleet(boats, {}, 1 / 30)
-    assert boats == {}
+        lens.tick(1 / 60, 1000.0)
+        peak = max(peak, lens.A.sc)
+    assert 1.05 < peak < 1.065
 
 
-def test_sound_modes():
-    assert B.sound_allowed("all", "working")
-    assert B.sound_allowed("alerts", "asking") and not B.sound_allowed("alerts", "working")
-    assert not B.sound_allowed("off", "asking")
+def test_idle_and_resting_stop_drawing():
+    for st in ("idle", "resting"):
+        lens = B.Lens(st, [])
+        _run(lens, 0.2, 1000.0)
+        assert lens.frame_rate() == 0
+    lens = B.Lens("working", [])
+    _run(lens, 2.0, 1000.0)
+    assert lens.frame_rate() == 60
+    lens = B.Lens("idle", [])
+    lens.commit("confused", 1000.0)
+    _run(lens, 1.0, 1000.0)
+    assert lens.frame_rate() == 60
+    _run(lens, 2.5, 1001.0)
+    assert lens.frame_rate() == 0                    # the flicker has settled
+
+
+def test_sound_modes_and_defaults():
+    assert B.DEFAULT_SOUND == "alerts"
+    assert B.sound_allowed("alerts", "bell") and not B.sound_allowed("alerts", "chime")
+    assert B.sound_allowed("all", "bell") and B.sound_allowed("all", "chime")
+    assert not B.sound_allowed("off", "bell")
+    assert set(B.SOUND_GENS) == {"bell", "chime"}    # no ambient sounds
+
+
+def test_done_chimes_only_in_all_mode():
+    lens = B.Lens("working", _fleet("working"))
+    played = []
+    lens.play = played.append
+    lens.commit("done", 1000.0)
+    assert played == ["chime"]                        # the widget filters by mode
+
+
+def test_old_all_sounds_pref_is_moved_to_alerts_once():
+    prefs, changed = B.migrate_prefs({"sound": "all"})
+    assert changed and prefs["sound"] == "alerts" and prefs["version"] == 2
+    prefs["sound"] = "all"                            # chosen again afterwards: kept
+    assert B.migrate_prefs(prefs) == (prefs, False)
+    assert B.migrate_prefs({"sound": "off"})[0]["sound"] == "off"
 
 
 def test_missing_pyobjc_is_reported_once(monkeypatch, caplog):
@@ -358,21 +640,134 @@ def test_missing_pyobjc_is_reported_once(monkeypatch, caplog):
     assert "pyobjc" in caplog.records[0].getMessage()
 
 
-def test_render_with_fleet_offscreen():
-    from PySide6.QtGui import QImage, QPainter
+# --------------------------------------------------------------- rendering
+@pytest.fixture(scope="module")
+def qapp():
     from PySide6.QtWidgets import QApplication
-    QApplication.instance() or QApplication([])
-    boats = {}
-    for _ in range(90):
-        B.step_fleet(boats, B.fleet_targets(_recs("working", "asking")), 1 / 30)
-    img = QImage(B.W, B.H, QImage.Format_ARGB32_Premultiplied)
-    img.fill(0)
+    return QApplication.instance() or QApplication([])
+
+
+def _render(state, k=1.0, A=None, markers=(), hover=None, bg=None):
+    """Render to an ARGB32 image; returns (width, rows of (b, g, r, a) bytes)."""
+    from PySide6.QtGui import QImage, QPainter, QColor
+    img = QImage(round(150 * k), round(150 * k), QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(k)
+    img.fill(QColor(*bg) if bg else 0)
     p = QPainter(img)
-    B.render_scene(p, "asking", 3.0, B.Anim(), B.PALETTES["asking"], "", boats)
+    B.render_scene(p, dict(B.PALETTES[state]), A or B.held_anim(state), markers, hover)
     p.end()
-    b = boats["s1"]
-    assert img.pixelColor(int(b["x"]) + 4, int(b["y"] - 6 * b["s"])).alpha() == 255
-    assert img.pixelColor(2, 2).alpha() == 0          # nothing drawn outside the object
+    return img.width(), bytes(img.constBits())[: img.width() * img.height() * 4]
+
+
+def _pixels(w, data):
+    for i in range(0, len(data), 4):
+        n = i // 4
+        yield n % w, n // w, data[i + 2], data[i + 1], data[i], data[i + 3]
+
+
+def _five_markers():
+    marks = []
+    for i in range(5):
+        m = B.Marker(id=f"m{i}", ang=B.marker_angle(i, 2), a=1.0,
+                     col=B.AMBER if i == 2 else B.WHITE, col_a=1.0,
+                     length=9 if i == 2 else 6.5, ask_a=1.0 if i == 2 else 0.0)
+        marks.append(m)
+    return marks
+
+
+@pytest.mark.parametrize("state", B.STATES)
+def test_nothing_luminous_outside_the_bezel(qapp, state):
+    """Decision 6: over a transparent background, every pixel outside the
+    bezel is black shadow (no colour), at both the state's scale and the
+    peak of the asking pop, with five markers and an asking spill."""
+    k = 2.0
+    for sc in (B.PALETTES[state]["scale"], 1.07):
+        A = B.held_anim(state)
+        A.sc = A.sc_target = sc
+        w, data = _render(state, k, A, _five_markers(), "m2")
+        max_alpha = 0
+        for x, y, r, g, b, a in _pixels(w, data):
+            dist = math.hypot(x + .5 - B.CX * k, y + .5 - B.CY * k) / k
+            if dist <= B.R_OUT * sc + 0.5 or a == 0:
+                continue
+            assert max(r, g, b) <= 2, (state, sc, x, y, r, g, b)
+            max_alpha = max(max_alpha, a)
+        assert max_alpha / 255 <= 0.25
+
+
+def _glass_stats(state, A=None):
+    w, data = _render(state, 1.0, A, bg=(30, 30, 30))
+    lum, peak, n = 0.0, 0.0, 0
+    for x, y, r, g, b, a in _pixels(w, data):
+        if math.hypot(x + .5 - B.CX, y + .5 - B.CY) <= 48:
+            v = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            lum += v
+            peak = max(peak, v)
+            n += 1
+    return lum / n, peak
+
+
+def test_held_asking_is_the_brightest_state(qapp):
+    stats = {st: _glass_stats(st) for st in B.STATES}
+    ask_mean, ask_peak = stats.pop("asking")
+    for st, (mean, peak) in stats.items():
+        assert ask_mean > mean, st
+    assert ask_peak > stats["working"][1]
+    assert stats["resting"][0] < stats["idle"][0] * 0.6       # idle vs resting: brightness
+
+
+def test_idle_and_resting_are_pixel_still(qapp):
+    for st in ("idle", "resting"):
+        lens = B.Lens(st, [])
+        _run(lens, 0.5, 1000.0)
+        first = _render(st, 1.0, lens.A)
+        _run(lens, 2.0, 1000.5)
+        assert _render(st, 1.0, lens.A) == first, st
+
+
+def test_held_asking_only_shimmers_a_little(qapp):
+    lens = B.Lens("asking", [])
+    lens.commit("asking", 1000.0)
+    _run(lens, 10.0, 1000.0)
+    w, a = _render("asking", 1.0, B.Anim(**vars(lens.A)))
+    _run(lens, 1.3, 1010.0)
+    _, b = _render("asking", 1.0, lens.A)
+    worst = 0
+    for i in range(0, len(a), 4):
+        la = 0.2126 * a[i + 2] + 0.7152 * a[i + 1] + 0.0722 * a[i]
+        lb = 0.2126 * b[i + 2] + 0.7152 * b[i + 1] + 0.0722 * b[i]
+        worst = max(worst, abs(la - lb))
+    assert 0 < worst < 25
+
+
+def test_held_asking_is_neutral_outside_the_light(qapp):
+    """Amber only where the light is: no warm cast on the black glass."""
+    w, data = _render("asking", 1.0, bg=(30, 30, 30))
+    lamp_y = B.CY + B.LAMP_Y * B.R_GLASS * 1.04
+    for x, y, r, g, b, a in _pixels(w, data):
+        if math.hypot(x + .5 - B.CX, y + .5 - B.CY) > 48 * 1.04:
+            continue                                         # bezel: warm by design
+        if math.hypot(x + .5 - B.CX, y + .5 - lamp_y) < 15:
+            continue                                         # the lamp halo
+        if abs(x + .5 - B.CX) < 31 and y > B.CY + 6:
+            continue                                         # the path
+        assert r - b <= 6, (x, y, r, g, b)
+
+
+def _load_tool(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_tools_import_and_the_asking_sequence_runs(qapp):
+    shots = _load_tool("render_shots")
+    seq = shots.asking_sequence(times=(0.5, 2.0, 4.0))
+    assert [round(t, 1) for t, *_ in seq] == [0.5, 2.0, 4.0]
+    assert seq[0][1]["name"] == "working"                 # still arming at +0.5 s
+    assert seq[-1][1]["name"] == "asking"
+    assert _load_tool("bench_render").FRAMES_PER_STATE * len(B.STATES) == 600
 
 
 # --------------------------------------------------------------------- hook

@@ -1,37 +1,39 @@
 #!/usr/bin/env python3
-"""BEACON — a tiny lighthouse for your AI agent.
+"""BEACON — a small lighthouse lens for your AI agent.
 
-A glass-domed lighthouse diorama floats above all your windows and mirrors
-your Claude Code state, read from the small JSON files Claude Code hooks write
-to ~/.ai-desktop-toy/sessions/ (hooks/beacon_hook.py; `python3 hooks/install.py`
-sets them up). The metaphor IS the function: a lighthouse exists to signal
-"you're needed here."
+A dark glass lens, 112 pt across, floats above your windows (even full-screen
+ones). Inside it one lighthouse stands on a low rock at sea at night, and the
+scene mirrors your Claude Code state, read from the small JSON files Claude
+Code hooks write to ~/.ai-desktop-toy/sessions/ (hooks/beacon_hook.py;
+`python3 hooks/install.py` sets them up).
 
-    working   bright day — the lamp sweeps the sea briskly, clouds hurry
-    asking    AMBER DUSK — the beam stops and TURNS TO YOU, pulsing wide;
-              a signal flag hoists; a ship's bell rings
-    idle      golden hour — slow sweep, gulls drift through
-    done      celebration — golden sky and a rainbow over the water
-    confused  a squall — rain, lightning, the beam stutters
-    resting   night — lamp off, stars out, one warm window in the cottage
+    working   a near-black navy night; a soft white beam sweeps once every 6 s
+    asking    black; the beam swings round, settles facing you on a spring,
+              and lays an amber path of light across the water toward you.
+              One bell. Then it is still, apart from a faint shimmer.
+    idle      dark slate; one steady lamp and a crisp horizon. Completely still
+    done      a crisp silver dawn band along the horizon, for a few seconds
+    confused  a thin grey fog; the lamp stutters for 2.5 s, then holds dim
+    resting   no session open: lamp off, a few fixed stars, the lens dims
 
-With 2+ sessions live, each one is a small sailboat on the sea, sail colored
-by its own state; an asking session's boat sails to the front.
+With 2+ sessions open, each one gets a small capsule marker on the lower arc
+of the bezel. The asking session's marker turns to 6 o'clock, right under the
+amber path, so beam, path and marker all point the same way.
 
-Design notes (vs. a character pet):
-  * It's a diorama, not a creature — calm-tech: glanceable, never needy.
-  * Transitions are weather: the whole palette crossfades over ~1.4s, so
-    state changes melt like time-of-day instead of swapping sprites.
-  * Light-background safety BY CONSTRUCTION: every glow lands on the sky
-    INSIDE the dome. Nothing luminous ever touches the desktop wallpaper,
-    so it can't ring/plate on white pages.
+Design rules (the numbers live in the redesign's SPEC.md):
+  * One accent colour. Amber means "asking" and appears nowhere else.
+  * Black first. Each state differs from every other in at least two of
+    brightness, shape of the light and motion, never by hue alone.
+  * Nothing luminous leaves the object: light is clipped to the glass and the
+    bezel, and the only pixels outside the bezel are a faint black shadow.
+  * Calm: idle and resting do not move at all, and asking is still once it
+    has settled. No pulsing, no breathing, no repeating sound.
 
-Keys (when focused): 1-6 force a state, 0 live, T tour (auto-cycle), ESC hide.
-Click = knock on the glass (it wobbles; if Claude is asking, the click also
-focuses the asking session's app). Click a boat = jump to that session.
-Drag to move; position persists.
+Click a marker to jump to that session's terminal. Click the lens to jump to
+the session that needs you (or the only one there is). Drag to move.
+Keys (when focused): 1-6 force a state, 0 live, T tour, Esc hide.
 
-Self-contained: stdlib + PySide6. Writes only to ~/.beacon/.
+Self-contained: stdlib + PySide6 (+ pyobjc on macOS). Writes only to ~/.beacon/.
 """
 
 from __future__ import annotations
@@ -40,22 +42,24 @@ import json
 import logging
 import math
 import os
-import random
 import struct
 import subprocess
 import sys
 import threading
 import time
 import wave as wavemod
+from dataclasses import dataclass, field
 from datetime import datetime
-from math import sin, cos, pi, exp
+from math import sin, cos, pi, exp, sqrt
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
-from PySide6.QtCore import Qt, QTimer, QPointF, QRectF
+from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, QRect
 from PySide6.QtGui import (
     QPainter, QColor, QBrush, QPen, QLinearGradient, QRadialGradient,
-    QPainterPath, QFont, QPixmap, QIcon, QPolygonF, QAction, QActionGroup,
+    QConicalGradient, QPainterPath, QFont, QFontDatabase, QFontMetricsF,
+    QPixmap, QIcon, QImage, QRegion, QAction, QActionGroup, QGuiApplication,
+    QPolygonF,
 )
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
 
@@ -66,11 +70,26 @@ SOUND_DIR = HOME / "sounds"
 WINDOW_JSON = HOME / "window.json"
 PREFS_JSON = HOME / "prefs.json"
 
-W, H = 264, 292
-GCX, GCY, GR = 132.0, 142.0, 112.0          # globe center + radius
-SEA_Y = GCY + GR * 0.30                      # waterline inside the globe
-FRAME_MS = 33
-STATES = ["idle", "working", "asking", "done", "confused", "resting"]
+# Everything is in points (pt), Qt's logical pixels.
+WIN = 150                    # the window is WIN x WIN pt and never resizes
+W = H = WIN                  # (older tools size their images from W and H)
+CX, CY = 75.0, 74.0          # centre of the object inside the window
+R_OUT = 56.0                 # outer edge of the bezel: the object is 112 pt across
+R_FACE = 55.25               # bezel face; the last 0.75 pt outside it is a dark hairline
+R_MARK = 52.4                # centre line of the session markers
+R_GROOVE = 49.5              # black groove between bezel and glass (48.5 .. 49.5)
+R_GLASS = 48.5               # the glass: the whole scene lives inside this circle
+MASK_R = 64.6                # click mask: R_MARK x 1.07 (peak of the asking pop) + 8 + 0.5
+NEAR_R = R_OUT + 8           # pointer this close to the centre freezes the marker row
+
+# Scene geometry, in units of R_GLASS, relative to the lens centre, y down.
+HOR = 0.14                   # horizon
+TOWER_TOP, TOWER_BASE = -0.33, 0.125
+TOWER_W_BOT, TOWER_W_TOP = 0.16, 0.105
+LANTERN_TOP = TOWER_TOP - 0.11          # -0.44
+LAMP_Y = TOWER_TOP - 0.055              # -0.385, the lamp centre
+
+STATES = ["working", "asking", "idle", "done", "confused", "resting"]
 
 # ------------------------------------------------------------------ detection
 # One JSON file per Claude Code session: {"state", "ts", "transcript", ...},
@@ -321,8 +340,8 @@ def live_sessions(now: Optional[float] = None) -> list:
 
 
 # ---------------------------------------------------------------------- focus
-# Clicking the dome jumps to the terminal of the session driving the current
-# state. NON-DESTRUCTIVE: only raises/selects existing windows; never opens
+# Clicking a session marker (or the lens, when it is asking) jumps to that
+# session's terminal. NON-DESTRUCTIVE: only raises/selects existing windows; never opens
 # folders or creates tabs. iTerm2 by session UUID, Terminal.app by tty, other
 # apps by bundle id. For VS Code it also writes focus_request.json, which a
 # companion extension can watch to focus the exact integrated-terminal pane.
@@ -417,6 +436,9 @@ def focus_session(rec: dict) -> bool:
 
 
 # --------------------------------------------------------------------- sounds
+# Only two sounds exist. The bell rings once when the beam first faces you in
+# a full asking entrance; the chime (only in "All") marks a finished turn.
+# There are no ambient sounds: no sea, ticks, thunder or gulls.
 GAIN = 0.20
 SR = 44100
 
@@ -432,107 +454,45 @@ def _write_wav(path: Path, samples) -> None:
         w.writeframes(bytes(buf))
 
 
-def _env(t, dur, a, r):
-    if t < a:
-        return t / a
-    if t > dur - r:
-        return max(0.0, (dur - t) / r)
-    return 1.0
-
-
 def _gen_bell(dur=1.7):
-    """Ship's bell, two strikes — the 'you're needed' sound."""
-    n = int(SR * dur); out = [0.0] * n
+    """One strike of a ship's bell: 620 Hz with inharmonic partials."""
+    n = int(SR * dur)
     partials = [(1.0, 1.00, 2.2), (2.74, 0.45, 3.0), (4.07, 0.20, 4.2)]
-    for st in (0.0, 0.5):
-        for i in range(int(st * SR), n):
-            t = i / SR - st
-            s = sum(a * exp(-t * d) * sin(2 * pi * 620 * m * t)
-                    for m, a, d in partials)
-            out[i] += s * 0.55
-    return [s * GAIN for s in out]
-
-
-def _gen_waves(dur=1.8, swell_hz=0.9, soft=0.0):
-    """Filtered noise with slow swells — the sea."""
-    rng = random.Random(11); n = int(SR * dur); out = [0.0] * n; lp = 0.0
+    out = []
     for i in range(n):
         t = i / SR
-        lp = 0.94 * lp + 0.06 * (rng.random() - 0.5)
-        swell = 0.45 + 0.55 * (0.5 + 0.5 * sin(2 * pi * swell_hz * t - pi / 2))
-        out[i] = lp * 2.2 * swell * _env(t, dur, 0.15, 0.3) * GAIN * (1 - soft * 0.45)
+        s = sum(a * exp(-t * d) * sin(2 * pi * 620 * m * t) for m, a, d in partials)
+        out.append(s * 0.55 * GAIN)
     return out
 
 
-def _gen_day(dur=1.1):
-    """Soft wave + two gentle ticks — the lamp machinery at work."""
-    out = _gen_waves(dur, swell_hz=1.4)
-    for st in (0.18, 0.52):
-        for i in range(int(st * SR), min(len(out), int((st + 0.1) * SR))):
-            t = i / SR - st
-            out[i] += 0.25 * exp(-t * 60) * sin(2 * pi * 1900 * t) * GAIN
-    return out
-
-
-def _gen_done(dur=1.5):
-    """Two rising chimes + a gull cry — small celebration."""
-    n = int(SR * dur); out = [0.0] * n
-    for st, f0 in ((0.0, 659.3), (0.18, 880.0)):
-        for i in range(int(st * SR), n):
-            t = i / SR - st
-            out[i] += 0.4 * exp(-t * 3.2) * (sin(2 * pi * f0 * t)
-                                             + 0.4 * sin(2 * pi * f0 * 2 * t))
-    for i in range(int(0.5 * SR), min(n, int(1.1 * SR))):   # gull "kee-aw"
-        t = i / SR - 0.5
-        f = 1350 - 500 * min(1.0, t / 0.5)
-        f *= 1.0 + 0.06 * sin(2 * pi * 11 * t)
-        out[i] += 0.16 * sin(2 * pi * f * t) * _env(t, 0.6, 0.05, 0.2)
-    return [s * GAIN for s in out]
-
-
-def _gen_thunder(dur=1.7):
-    rng = random.Random(5); n = int(SR * dur); out = [0.0] * n
-    acc = 0.0
+def _gen_chime(dur=1.2):
+    """A soft single chime for a finished turn (sound mode "All" only)."""
+    n = int(SR * dur)
+    out = []
     for i in range(n):
         t = i / SR
-        acc = 0.985 * acc + 0.015 * (rng.random() - 0.5)   # brown-ish rumble
-        s = acc * 14.0 * exp(-t * 2.0) + 0.25 * exp(-t * 2.5) * sin(2 * pi * 52 * t)
-        out[i] = s * _env(t, dur, 0.01, 0.4) * GAIN
+        attack = min(1.0, t / 0.01)
+        s = sin(2 * pi * 880 * t) + 0.3 * sin(2 * pi * 1760 * t)
+        out.append(0.28 * attack * exp(-t * 3.5) * s * GAIN)
     return out
 
 
-def _gen_night(dur=2.1):
-    out = _gen_waves(dur, swell_hz=0.55, soft=1.0)
-    rng = random.Random(3); bp = 0.0; prev = 0.0
-    for i in range(len(out)):                              # faint wind
-        t = i / SR
-        w = rng.random() - 0.5
-        bp = 0.985 * bp + 0.015 * w
-        hp = bp - prev; prev = bp
-        out[i] += hp * 5.0 * (0.4 + 0.6 * (0.5 + 0.5 * sin(2 * pi * 0.33 * t))) * GAIN
-    return out
-
-
-def _gen_knock(dur=0.2):
-    n = int(SR * dur); out = [0.0] * n
-    for i in range(n):
-        t = i / SR
-        out[i] = (0.6 * exp(-t * 42) * sin(2 * pi * 1850 * t)
-                  + 0.3 * exp(-t * 55) * sin(2 * pi * 2600 * t)) * GAIN
-    return out
-
-
-SOUND_GENS = {"idle": _gen_waves, "working": _gen_day, "asking": _gen_bell,
-              "done": _gen_done, "confused": _gen_thunder,
-              "resting": _gen_night, "knock": _gen_knock}
-# Tray > Sound: every state change, only the moments that want you, or silence.
-SOUND_MODES = {"all": "All sounds", "alerts": "Alerts only (asking, done)",
+SOUND_GENS = {"bell": _gen_bell, "chime": _gen_chime}
+# Tray > Sound. "alerts" is the default: one bell when Claude needs you.
+SOUND_MODES = {"alerts": "Alerts only (one bell when Claude needs you)",
+               "all": "All (bell, plus a soft chime when a turn is done)",
                "off": "Off"}
-ALERT_SOUNDS = ("asking", "done", "knock")
+DEFAULT_SOUND = "alerts"
+BELL_GAP_S = 60.0             # never two bells within this long
 
 
 def sound_allowed(mode: str, name: str) -> bool:
-    return mode == "all" or (mode == "alerts" and name in ALERT_SOUNDS)
+    if mode == "all":
+        return name in ("bell", "chime")
+    if mode == "alerts":
+        return name == "bell"
+    return False
 
 
 def load_prefs() -> dict:
@@ -549,6 +509,21 @@ def save_prefs(d: dict) -> None:
         PREFS_JSON.write_text(json.dumps(d))
     except OSError:
         pass
+
+
+PREFS_VERSION = 2
+
+
+def migrate_prefs(d: dict) -> tuple:
+    """(prefs, changed). Version 1 defaulted to every sound; move "all" to
+    "alerts" once, so later choosing "All" again sticks."""
+    d = dict(d)
+    if d.get("version", 1) >= PREFS_VERSION:
+        return d, False
+    if d.get("sound") == "all":
+        d["sound"] = "alerts"
+    d["version"] = PREFS_VERSION
+    return d, True
 
 
 def ensure_sounds() -> dict:
@@ -572,594 +547,1388 @@ def play(paths: dict, name: str) -> None:
 
 
 # ------------------------------------------------------------------- palettes
-# Everything that differs between states lives here and CROSSFADES — that's the
-# whole transition system. Colors are (r,g,b); scalars are floats.
+# Every state is one set of numbers, and a state change crossfades between two
+# of them. Colours are (r, g, b) 0-255; the rest are alphas, sizes and rates.
+#   sky_top, sky_hor     sky gradient, top of the glass -> horizon
+#   sea_top, sea_bot     sea gradient, horizon -> bottom of the glass
+#   hor, hor_a, line_a   horizon glow colour, glow alpha, hairline alpha
+#   tower, rim, rim_a    silhouette colour, and how far its right edge is lit
+#   lamp, lamp_a, halo   lamp colour, brightness, glow radius (pt)
+#   flare                1 = the halo heats up when the beam faces you
+#   beam, beam_a, beam_sp, beam_w   beam colour, alpha, sweep (rad/s), width
+#   path_a               the amber path of light on the water (asking)
+#   fog_a, star_a        fog (confused), fixed stars (resting)
+#   glint, glint_a       sea glints
+#   sea_mo               speed of the sea clock (0 = the sea is frozen)
+#   warm                 amber warmth on the bezel at 6 o'clock (asking)
+#   flick                1 = the lamp stutters (confused)
+#   bezel                bezel brightness
+#   scale                size of the whole object (a spring target, not blended)
+AMBER = (255, 159, 64)        # the one accent: asking only
+WHITE = (238, 243, 255)
+
 PALETTES = {
-    "idle": dict(
-        sky_top=(108, 148, 198), sky_bot=(250, 198, 148),
-        sea_top=(46, 84, 124), sea_bot=(96, 142, 172), sea_hi=(196, 216, 226),
-        cloud=(255, 235, 214), cloud_a=0.80, cloud_sp=0.35,
-        sun_a=1.0, sun_y=0.64, sun_col=(255, 208, 138),
-        star_a=0.0, beam=(255, 240, 198), beam_a=0.42, beam_sp=0.55,
-        lamp_a=0.9, window_a=0.25, flag_a=0.0, rain_a=0.0, rainbow_a=0.0,
-        gull=1.0, amb=1.0,
-    ),
     "working": dict(
-        sky_top=(116, 172, 224), sky_bot=(198, 228, 244),
-        sea_top=(52, 104, 148), sea_bot=(108, 168, 194), sea_hi=(214, 236, 244),
-        cloud=(255, 255, 255), cloud_a=0.90, cloud_sp=1.05,
-        sun_a=0.9, sun_y=0.24, sun_col=(255, 250, 228),
-        star_a=0.0, beam=(232, 248, 255), beam_a=0.55, beam_sp=1.30,
-        lamp_a=1.0, window_a=0.10, flag_a=0.0, rain_a=0.0, rainbow_a=0.0,
-        gull=1.0, amb=1.05,
-    ),
+        sky_top=(4, 6, 12), sky_hor=(10, 17, 33), sea_top=(8, 13, 24), sea_bot=(2, 3, 7),
+        hor=(120, 150, 205), hor_a=.22, line_a=.25,
+        tower=(14, 18, 28), rim=(205, 218, 242), rim_a=.30,
+        lamp=(214, 220, 234), lamp_a=1.0, halo=6.0, flare=0.0,
+        beam=WHITE, beam_a=.65, beam_sp=1.05, beam_w=1.3, path_a=0.0, fog_a=0.0,
+        star_a=0.0, glint=(170, 190, 225), glint_a=.22, sea_mo=1.0, warm=0.0,
+        flick=0.0, bezel=1.0, scale=1.0),
     "asking": dict(
-        sky_top=(72, 70, 112), sky_bot=(255, 168, 88),
-        sea_top=(44, 54, 92), sea_bot=(138, 108, 92), sea_hi=(234, 178, 118),
-        cloud=(94, 82, 112), cloud_a=0.70, cloud_sp=0.5,
-        sun_a=0.45, sun_y=0.80, sun_col=(255, 158, 78),
-        star_a=0.15, beam=(255, 188, 88), beam_a=0.85, beam_sp=0.0,
-        lamp_a=1.3, window_a=0.5, flag_a=1.0, rain_a=0.0, rainbow_a=0.0,
-        gull=0.0, amb=0.85,
-    ),
+        sky_top=(4, 4, 5), sky_hor=(16, 16, 18), sea_top=(12, 12, 13), sea_bot=(3, 3, 4),
+        hor=(150, 150, 154), hor_a=.10, line_a=.16,
+        tower=(12, 12, 13), rim=(150, 150, 156), rim_a=.10,
+        lamp=AMBER, lamp_a=1.0, halo=8.0, flare=1.0,
+        beam=AMBER, beam_a=.6, beam_sp=0.0, beam_w=1.0, path_a=1.0, fog_a=0.0,
+        star_a=0.0, glint=(140, 138, 136), glint_a=.04, sea_mo=0.0, warm=1.0,
+        flick=0.0, bezel=1.0, scale=1.04),
+    "idle": dict(
+        sky_top=(5, 6, 9), sky_hor=(19, 22, 30), sea_top=(11, 13, 18), sea_bot=(3, 3, 5),
+        hor=(150, 160, 180), hor_a=.24, line_a=.42,
+        tower=(13, 15, 20), rim=(160, 172, 196), rim_a=.22,
+        lamp=(214, 220, 234), lamp_a=1.0, halo=6.5, flare=0.0,
+        beam=WHITE, beam_a=0.0, beam_sp=0.0, beam_w=1.0, path_a=0.0, fog_a=0.0,
+        star_a=0.0, glint=(150, 165, 195), glint_a=.10, sea_mo=0.0, warm=0.0,
+        flick=0.0, bezel=1.0, scale=1.0),
     "done": dict(
-        sky_top=(146, 188, 232), sky_bot=(255, 224, 168),
-        sea_top=(58, 110, 150), sea_bot=(148, 188, 200), sea_hi=(238, 238, 212),
-        cloud=(255, 250, 234), cloud_a=0.80, cloud_sp=0.6,
-        sun_a=1.0, sun_y=0.34, sun_col=(255, 234, 168),
-        star_a=0.0, beam=(255, 244, 198), beam_a=0.40, beam_sp=0.8,
-        lamp_a=1.0, window_a=0.2, flag_a=0.0, rain_a=0.0, rainbow_a=1.0,
-        gull=1.0, amb=1.1,
-    ),
+        sky_top=(6, 7, 11), sky_hor=(16, 19, 25), sea_top=(8, 10, 13), sea_bot=(3, 4, 6),
+        hor=(200, 208, 222), hor_a=.30, line_a=.45,
+        tower=(17, 20, 27), rim=(215, 222, 236), rim_a=.30,
+        lamp=(240, 244, 255), lamp_a=.2, halo=3.0, flare=0.0,
+        beam=WHITE, beam_a=0.0, beam_sp=0.0, beam_w=1.0, path_a=0.0, fog_a=0.0,
+        star_a=0.0, glint=(225, 232, 245), glint_a=.14, sea_mo=.5, warm=0.0,
+        flick=0.0, bezel=1.0, scale=1.0),
     "confused": dict(
-        sky_top=(44, 54, 74), sky_bot=(96, 110, 130),
-        sea_top=(24, 40, 58), sea_bot=(68, 88, 104), sea_hi=(138, 158, 168),
-        cloud=(58, 68, 88), cloud_a=1.0, cloud_sp=1.7,
-        sun_a=0.0, sun_y=0.3, sun_col=(255, 255, 255),
-        star_a=0.0, beam=(198, 224, 255), beam_a=0.50, beam_sp=1.2,
-        lamp_a=1.1, window_a=0.6, flag_a=0.0, rain_a=1.0, rainbow_a=0.0,
-        gull=0.0, amb=0.6,
-    ),
+        sky_top=(6, 6, 7), sky_hor=(13, 13, 15), sea_top=(9, 9, 10), sea_bot=(4, 4, 5),
+        hor=(120, 122, 126), hor_a=.08, line_a=.06,
+        tower=(16, 16, 18), rim=(120, 122, 130), rim_a=.12,
+        lamp=(205, 210, 222), lamp_a=.55, halo=3.5, flare=0.0,
+        beam=(205, 210, 222), beam_a=.4, beam_sp=0.0, beam_w=.7, path_a=0.0, fog_a=.7,
+        star_a=0.0, glint=(140, 142, 150), glint_a=.05, sea_mo=.15, warm=0.0,
+        flick=1.0, bezel=1.0, scale=1.0),
     "resting": dict(
-        sky_top=(12, 18, 44), sky_bot=(40, 56, 96),
-        sea_top=(10, 20, 40), sea_bot=(36, 56, 82), sea_hi=(72, 96, 126),
-        cloud=(30, 40, 60), cloud_a=0.5, cloud_sp=0.15,
-        sun_a=0.0, sun_y=0.5, sun_col=(255, 255, 255),
-        star_a=1.0, beam=(255, 240, 198), beam_a=0.0, beam_sp=0.0,
-        lamp_a=0.0, window_a=0.95, flag_a=0.0, rain_a=0.0, rainbow_a=0.0,
-        gull=0.0, amb=0.35,
-    ),
+        sky_top=(3, 4, 6), sky_hor=(7, 8, 11), sea_top=(6, 7, 10), sea_bot=(2, 2, 3),
+        hor=(70, 78, 96), hor_a=0.0, line_a=0.0,
+        tower=(9, 10, 13), rim=(90, 98, 114), rim_a=.05,
+        lamp=(228, 234, 248), lamp_a=0.0, halo=0.0, flare=0.0,
+        beam=WHITE, beam_a=0.0, beam_sp=0.0, beam_w=1.0, path_a=0.0, fog_a=0.0,
+        star_a=.5, glint=(110, 120, 140), glint_a=0.0, sea_mo=0.0, warm=0.0,
+        flick=0.0, bezel=.55, scale=.92),
 }
+# A settled palette carries its state's name; the renderer caches the parts
+# of the scene that do not move under that name. Mid-crossfade the name is ""
+# and everything is drawn live.
+for _name, _pal in PALETTES.items():
+    _pal["name"] = _name
+
+COLOUR_KEYS = ("sky_top", "sky_hor", "sea_top", "sea_bot", "hor", "tower",
+               "rim", "lamp", "beam", "glint")
+CROSSFADE_S = 1.2             # every state change crossfades this long (smoothstep)
+NEUTRAL_S = 0.35              # into asking, colours first fade to grey for this long
+CONFUSED_SETTLE_S = 2.5       # confused flickers this long, then holds a dim lamp
+ARM_S = 1.0                   # asking must hold this long (3 polls) before it shows
+REASK_QUIET_S = 30.0          # asking again this soon after the last one: quiet entrance
+POLL_S = 0.5                  # how often the session files are read
+
+
+def _clamp(x, lo=0.0, hi=1.0):
+    return max(lo, min(hi, x))
 
 
 def _lerp(a, b, f):
     return a + (b - a) * f
 
 
+def _mix(a, b, f) -> tuple:
+    return (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
+
+
+def smoothstep(f: float) -> float:
+    f = _clamp(f)
+    return f * f * (3 - 2 * f)
+
+
+def _grey(c) -> tuple:
+    y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    return (y, y, y)
+
+
 def blend_pal(pa: dict, pb: dict, f: float) -> dict:
+    """Straight blend of two palettes (colours per channel, scalars linearly)."""
     out = {}
     for k, va in pa.items():
         vb = pb[k]
-        if isinstance(va, tuple):
-            out[k] = tuple(int(_lerp(va[i], vb[i], f)) for i in range(3))
-        else:
-            out[k] = _lerp(va, vb, f)
-    return out
-
-
-def C(rgb, a=255) -> QColor:
-    return QColor(rgb[0], rgb[1], rgb[2], int(max(0, min(255, a))))
-
-
-def mul(rgb, m) -> tuple:
-    return (int(min(255, rgb[0] * m)), int(min(255, rgb[1] * m)),
-            int(min(255, rgb[2] * m)))
-
-
-# ----------------------------------------------------------------- anim state
-ASK_TH = 0.62          # beam angle (rad, y-down screen coords) pointing at YOU
-
-
-class Anim:
-    """All mutable scene state. Owned by the widget; the renderer reads it."""
-
-    def __init__(self, seed=7):
-        rng = random.Random(seed)
-        self.clouds = [dict(x=rng.uniform(-1, 1), y=rng.uniform(0.10, 0.42),
-                            s=rng.uniform(0.6, 1.25), sp=rng.uniform(0.7, 1.3),
-                            layer=rng.choice((0, 1)))
-                       for _ in range(6)]
-        self.stars = []
-        while len(self.stars) < 46:
-            x, y = rng.uniform(-0.95, 0.95), rng.uniform(-0.95, 0.1)
-            if x * x + y * y < 0.92:
-                self.stars.append((x, y, rng.uniform(0, 6.3)))
-        self.rain = [dict(x=rng.uniform(-1, 1), y=rng.uniform(-1, 1),
-                          sp=rng.uniform(330, 520), ln=rng.uniform(7, 13))
-                     for _ in range(56)]
-        self.gulls = []
-        self.next_gull = 0.0
-        self.beam_th = 2.6
-        self.beam_v = 0.0
-        self.flag = 0.0
-        self.wobble_t0 = -9.0
-        self.wobble_amp = 0.0
-        self.flash_t0 = -9.0
-        self.next_flash = 0.0
-        self.bolt_seed = 0
-
-
-def update_anim(A: Anim, state: str, t: float, dt: float, pal: dict) -> None:
-    # Clouds drift; wrap around the dome.
-    for c in A.clouds:
-        c["x"] += dt * 0.05 * c["sp"] * (0.3 + pal["cloud_sp"])
-        if c["x"] > 1.35:
-            c["x"] = -1.35
-    # Gulls — only in day-ish states.
-    if pal["gull"] > 0.5 and t >= A.next_gull and len(A.gulls) < 2:
-        d = random.choice((-1, 1))
-        A.gulls.append(dict(x=-1.3 * d, dir=d, y=random.uniform(0.05, 0.30),
-                            sp=random.uniform(0.16, 0.24), ph=random.uniform(0, 6)))
-        A.next_gull = t + random.uniform(9, 18)
-    for g in A.gulls[:]:
-        g["x"] += g["dir"] * g["sp"] * dt
-        if abs(g["x"]) > 1.4:
-            A.gulls.remove(g)
-    # Rain falls (drawn × rain_a, so it can advance unconditionally).
-    for r in A.rain:
-        r["y"] += r["sp"] / GR * dt * 0.5
-        r["x"] -= dt * 0.18
-        if r["y"] > 1.1:
-            r["y"] -= 2.2
-        if r["x"] < -1.1:
-            r["x"] += 2.2
-    # Lightning scheduling — confused only.
-    if state == "confused" and t >= A.next_flash:
-        A.flash_t0 = t
-        A.bolt_seed += 1
-        A.next_flash = t + random.uniform(1.6, 3.4)
-    # The beam. asking → spring-aim AT the viewer; otherwise sweep.
-    if state == "asking":
-        # Critically-damped-ish spring to the "look at you" angle.
-        err = (ASK_TH - A.beam_th + pi) % (2 * pi) - pi
-        A.beam_v += err * 26.0 * dt - A.beam_v * 9.0 * dt
-        A.beam_th += A.beam_v * dt
-    else:
-        sp = pal["beam_sp"]
-        if state == "confused":
-            sp += 1.5 * sin(t * 9.0)            # stutter, jerky
-        A.beam_th = (A.beam_th + sp * dt) % (2 * pi)
-        A.beam_v = 0.0
-    # Signal flag hoists while asking.
-    target = 1.0 if state == "asking" else 0.0
-    A.flag += (target - A.flag) * min(1.0, dt * 3.2)
-
-
-# ---------------------------------------------------------------------- fleet
-# With 2+ sessions live, each one is a small sailboat whose sail shows its own
-# state; the dome still shows the aggregate. (One session keeps the classic
-# diorama: the dome already IS that session.) An asking session's boat sails
-# to the front row, nearest you, under a glowing amber sail. Click a boat to
-# jump to that session's terminal.
-FLEET_MIN = 2
-MAX_BOATS = 5
-SAIL = {"working": (248, 248, 242), "asking": (255, 170, 60),
-        "idle": (226, 214, 196), "done": (255, 222, 132),
-        "confused": (160, 176, 198), "resting": (120, 130, 150)}
-_BACK_ROW = (-0.64, 0.64, -0.34, 0.34, 0.0)     # x as a fraction of GR
-_FRONT_ROW = (0.0, -0.32, 0.32, -0.55, 0.55)
-_BACK_Y, _FRONT_Y = SEA_Y + 25, SEA_Y + 47
-_BACK_S, _FRONT_S = 0.9, 1.25                   # nearer = bigger
-
-
-def fleet_targets(recs: list) -> dict:
-    """session key -> (x, y, scale, state). Empty below FLEET_MIN sessions."""
-    if len(recs) < FLEET_MIN:
-        return {}
-    # Keep asking sessions first so they are never the ones cut past MAX_BOATS.
-    shown = sorted(recs, key=lambda r: r["effective_state"] != "asking")[:MAX_BOATS]
-    out, front, back = {}, 0, 0
-    for r in sorted(shown, key=lambda r: r["_key"]):
-        st = r["effective_state"]
-        if st == "asking":
-            out[r["_key"]] = (GCX + _FRONT_ROW[front] * GR, _FRONT_Y, _FRONT_S, st)
-            front += 1
-        else:
-            out[r["_key"]] = (GCX + _BACK_ROW[back] * GR, _BACK_Y, _BACK_S, st)
-            back += 1
-    return out
-
-
-def step_fleet(boats: dict, targets: dict, dt: float) -> None:
-    """Ease boats toward their targets (so they *sail*), fade them in and out."""
-    k = min(1.0, dt * 1.8)
-    for key, (x, y, sc, st) in targets.items():
-        b = boats.get(key)
-        if b is None:                  # new boat: appears in place, fades in
-            b = boats[key] = dict(x=x, y=y, s=sc, a=0.0, col=SAIL[st],
-                                  ph=sum(map(ord, key)) % 628 / 100.0)
-        b["x"] += (x - b["x"]) * k
-        b["y"] += (y - b["y"]) * k
-        b["s"] += (sc - b["s"]) * k
-        b["col"] = tuple(c + (t - c) * k for c, t in zip(b["col"], SAIL[st]))
-        b["state"] = st
-        b["a"] = min(1.0, b["a"] + dt * 1.5)
-    for key in [k_ for k_ in boats if k_ not in targets]:
-        boats[key]["a"] -= dt * 1.5
-        if boats[key]["a"] <= 0.0:
-            del boats[key]
-
-
-def boat_rect(b: dict) -> QRectF:
-    """Click target for a boat, in widget coordinates."""
-    s = b["s"]
-    return QRectF(b["x"] - 12 * s, b["y"] - 19 * s, 24 * s, 26 * s)
-
-
-def _draw_boats(p: QPainter, boats: dict, t: float, pal: dict) -> None:
-    amb = pal["amb"]
-    for b in sorted(boats.values(), key=lambda b: b["y"]):   # far row first
-        a, s = b["a"], b["s"]
-        if a <= 0.02:
+        if isinstance(va, str):
             continue
-        p.save()
-        p.translate(b["x"], b["y"] + 1.6 * sin(t * 1.8 + b["ph"]))
-        p.rotate(3.5 * sin(t * 1.3 + b["ph"]))
-        p.setBrush(QBrush(C(pal["sea_hi"], 55 * a)))          # reflection
-        p.drawEllipse(QPointF(0, 5 * s), 10.5 * s, 1.8 * s)
-        p.setBrush(QBrush(C(mul((66, 52, 46), amb), 255 * a)))  # hull
-        p.drawPolygon(QPolygonF([QPointF(-9.5 * s, 0), QPointF(9.5 * s, 0),
-                                 QPointF(6.5 * s, 4 * s), QPointF(-6.5 * s, 4 * s)]))
-        p.setPen(QPen(C(mul((58, 52, 50), amb), 230 * a), max(0.8, s)))
-        p.drawLine(QPointF(0, 0), QPointF(0, -16 * s))           # mast
-        p.setPen(Qt.NoPen)
-        col = mul(tuple(int(c) for c in b["col"]), 0.55 + 0.45 * min(1.0, amb))
-        if b.get("state") == "asking":                           # lantern glow
-            pulse = 0.6 + 0.4 * sin(t * 2 * pi * 1.3)
-            g = QRadialGradient(3 * s, -8 * s, 17 * s)
-            g.setColorAt(0, C((255, 190, 90), 120 * a * pulse))
-            g.setColorAt(1, C((255, 190, 90), 0))
-            p.setBrush(QBrush(g))
-            p.drawEllipse(QPointF(3 * s, -8 * s), 17 * s, 17 * s)
-        p.setBrush(QBrush(C(col, 240 * a)))                      # mainsail
-        p.drawPolygon(QPolygonF([QPointF(1 * s, -15 * s), QPointF(1 * s, -1.5 * s),
-                                 QPointF(9 * s, -1.5 * s)]))
-        p.setBrush(QBrush(C(mul(col, 0.9), 225 * a)))            # jib
-        p.drawPolygon(QPolygonF([QPointF(-1 * s, -12.5 * s), QPointF(-1 * s, -1.5 * s),
-                                 QPointF(-6.5 * s, -1.5 * s)]))
-        p.restore()
+        out[k] = _mix(va, vb, f) if isinstance(va, tuple) else _lerp(va, vb, f)
+    out["name"] = ""
+    return out
+
+
+def fade_palette(src: dict, to_state: str, secs: float) -> dict:
+    """The live palette `secs` into a crossfade from palette `src` to `to_state`.
+
+    Into asking, every colour first goes to its own grey and only then to the
+    asking colour, so navy and white never pass through brown on the way to
+    amber. Scalars always blend straight.
+    """
+    dst = PALETTES[to_state]
+    if secs >= CROSSFADE_S:
+        return dict(dst)
+    out = blend_pal(src, dst, smoothstep(secs / CROSSFADE_S))
+    if to_state == "asking":
+        for k in COLOUR_KEYS:
+            if secs < NEUTRAL_S:
+                out[k] = _mix(src[k], _grey(src[k]), smoothstep(secs / NEUTRAL_S))
+            else:
+                f = smoothstep((secs - NEUTRAL_S) / (CROSSFADE_S - NEUTRAL_S))
+                out[k] = _mix(_grey(src[k]), dst[k], f)
+    return out
+
+
+# ------------------------------------------------------------------ animation
+MAX_DT = 1 / 20               # a slow frame never jumps further than this
+SUBSTEP = 1 / 240             # springs are integrated in steps this small
+
+
+def spring_step(x: float, v: float, target: float, k: float, zeta: float, dt: float):
+    """One step of a damped spring. k = stiffness, zeta = damping ratio
+    (1 = no overshoot, smaller = one or more overshoots). Returns (x, v)."""
+    v += (-k * (x - target) - 2 * zeta * sqrt(k) * v) * dt
+    return x + v * dt, v
+
+
+def flicker_at(t: float) -> float:
+    """Irregular lamp dropouts for confused (deterministic, no randomness)."""
+    n = sin(t * 13.1) * sin(t * 5.7 + 1.3) + 0.6 * sin(t * 2.3 + 4)
+    return 0.15 if n > 0.55 else 0.6 if n > 0.2 else 1.0
+
+
+@dataclass
+class Anim:
+    """Everything that moves. The widget steps it; the renderer only reads it."""
+    t: float = 0.0            # seconds since start (drives the confused flicker)
+    phi: float = 1.2          # beam azimuth: 0 = pointing at you, pi = away
+    phi_v: float = 1.05
+    sc: float = 1.0           # object scale (a spring)
+    sc_v: float = 0.0
+    sc_target: float = 1.0
+    pressed: bool = False     # mouse button down on the object
+    path_p: float = 0.0       # how far the light path has unrolled, 0..1
+    path_t: float = 0.0       # shimmer clock: runs only while the path shows
+    sea_t: float = 0.0        # sea clock: runs at the palette's sea_mo
+    fog_t: float = 0.0        # fog clock: runs at the palette's fog_a
+    swell: float = 1.0        # one swell of the lamp halo after the catch
+    t_ask: float = 0.0        # seconds since asking started
+    t_catch: float = -1.0     # when the beam came within 0.5 rad of you
+    caught: bool = False      # the catch spring has taken the beam
+    target: Optional[float] = None   # the "facing you" angle the beam settles on
+    rang: bool = False        # the bell has had its moment in this entrance
+    quiet: bool = False       # this entrance is a quiet one (asked again soon)
+    conf_t: float = 0.0       # seconds in confused
+    jerk_t: float = 0.0       # time to the next beam jerk in confused
+    flick_amt: float = 0.0    # 1 while confused flickers, fading to 0
+
+
+def step_anim(A: Anim, state: str, pal: dict, dt: float,
+              on_bell: Optional[Callable[[], None]] = None) -> None:
+    """Advance the animation by dt seconds (capped, then sub-stepped)."""
+    dt = min(max(0.0, dt), MAX_DT)
+    n = max(1, math.ceil(dt / SUBSTEP - 1e-9))
+    for _ in range(n):
+        _step_once(A, state, pal, dt / n, on_bell)
+
+
+def _step_once(A: Anim, state: str, pal: dict, dt: float, on_bell) -> None:
+    A.t += dt
+    A.sea_t += dt * pal["sea_mo"]          # stops dead in idle, asking and resting
+    A.fog_t += dt * pal["fog_a"]           # runs only in confused
+    if state == "asking":
+        if A.target is None:               # the entrance starts
+            A.t_ask, A.t_catch = 0.0, -1.0
+            if A.quiet:
+                # Asked again soon after the last one: no swing round, no bell.
+                # The beam turns to the nearest "facing you" angle, no overshoot.
+                A.target = round(A.phi / (2 * pi)) * 2 * pi
+                A.caught, A.rang = True, True
+            else:
+                # The next facing angle at least 0.9 rad ahead, so there is
+                # always a visible swing, even if the beam was almost facing you.
+                A.target = math.ceil((A.phi + 0.9) / (2 * pi)) * 2 * pi
+                A.caught, A.rang = False, False
+        d = A.target - A.phi
+        if not A.caught and d > 1.1:
+            # Still far round: keep sweeping toward you, fast enough to arrive
+            # within about 0.45 s. This part is not a spring.
+            v_app = max(4.0, (d - 1.1) / 0.45)
+            A.phi_v += (v_app - A.phi_v) * min(1.0, dt * 10)
+            A.phi += A.phi_v * dt
+        else:
+            A.caught = True
+            # omega 7.5 rad/s; zeta 0.55 gives one ~9 degree overshoot, 1 none
+            A.phi, A.phi_v = spring_step(A.phi, A.phi_v, A.target, 56.25,
+                                         1.0 if A.quiet else 0.55, dt)
+        if A.caught and A.t_catch < 0 and abs(A.target - A.phi) < 0.5:
+            A.t_catch = A.t_ask
+        if not A.rang and A.phi >= A.target:
+            A.rang = True                  # the moment it first faces you
+            if on_bell:
+                on_bell()
+        if A.t_catch >= 0:
+            A.path_p = min(1.0, A.path_p + dt / 0.9)
+        A.t_ask += dt
+        A.path_t += dt
+        A.swell = (1 + 0.25 * exp(-((A.t_ask - A.t_catch - 0.5) / 0.4) ** 2)
+                   if A.t_catch >= 0 else 1.0)
+    else:
+        A.target, A.caught, A.t_ask, A.swell, A.t_catch = None, False, 0.0, 1.0, -1.0
+        A.path_p = max(0.0, A.path_p - dt * 2.5)
+        if A.path_p > 0:
+            A.path_t += dt
+        if state == "confused" and A.conf_t < CONFUSED_SETTLE_S:
+            # short, irregular jerks of a short beam (deterministic)
+            A.jerk_t -= dt
+            if A.jerk_t <= 0:
+                A.jerk_t = 0.25 + 0.7 * (0.5 + 0.5 * sin(A.t * 7.3))
+                A.phi_v = sin(A.t * 11.9) * 6
+            A.phi_v *= exp(-dt * 6)
+            A.phi += A.phi_v * dt
+        else:
+            A.phi_v += (pal["beam_sp"] - A.phi_v) * min(1.0, dt * 1.5)
+            A.phi += A.phi_v * dt
+    A.conf_t = A.conf_t + dt if state == "confused" else 0.0
+    # the flicker is fully live for 2.5 s, then fades out over 0.6 s
+    A.flick_amt = (_clamp(1 - (A.conf_t - CONFUSED_SETTLE_S) / 0.6)
+                   if state == "confused" else 0.0)
+    A.sc_target = PALETTES[state]["scale"] * (0.97 if A.pressed else 1.0)
+    A.sc, A.sc_v = spring_step(A.sc, A.sc_v, A.sc_target, 180, 0.6, dt)
+
+
+def held_anim(state: str) -> Anim:
+    """A representative still frame of a state (its long-lived look), for
+    screenshots and tests."""
+    A = Anim()
+    A.phi = {"working": 1.05, "asking": 0.0, "idle": 1.0, "done": 1.0,
+             "confused": -0.9, "resting": 1.0}[state]
+    A.phi_v = 0.0
+    A.sc = A.sc_target = PALETTES[state]["scale"]
+    A.t = A.sea_t = A.path_t = 12.3
+    A.fog_t = 6.0
+    if state == "asking":
+        A.path_p, A.target, A.caught, A.rang = 1.0, 0.0, True, True
+        A.t_ask, A.t_catch = 12.3, 0.0
+    if state == "confused":
+        A.conf_t, A.flick_amt = 99.0, 0.0
+    return A
+
+
+def lamp_and_beam(pal: dict, A: Anim) -> tuple:
+    """(lamp brightness, beam alpha) after the confused flicker."""
+    flick = pal["flick"] * A.flick_amt               # how much flicker is live
+    lamp_on = pal["lamp_a"] * (_lerp(1, flicker_at(A.t), flick) if flick > 0 else 1.0)
+    lamp_on *= 1 - 0.4 * pal["flick"] * (1 - A.flick_amt)   # confused holds dim
+    beam_a = pal["beam_a"]
+    if pal["flick"] > 0:
+        beam_a *= A.flick_amt * _lerp(1, flicker_at(A.t + 0.05), flick)
+    return lamp_on, beam_a
+
+
+def is_settled(state: str, fade_secs: float, A: Anim) -> bool:
+    """True when nothing on the lens moves except slow, steady things."""
+    if fade_secs < CROSSFADE_S:
+        return False
+    if abs(A.sc - A.sc_target) > 1e-3 or abs(A.sc_v) > 1e-3:
+        return False
+    if state == "asking":
+        return (A.path_p >= 1 and A.target is not None and abs(A.phi - A.target) < 1e-3
+                and abs(A.phi_v) < 1e-3 and A.t_ask - A.t_catch > 2.0)
+    return A.path_p <= 0
+
+
+def frame_rate(state: str, fade_secs: float, A: Anim, busy: bool = False) -> int:
+    """How often the lens needs redrawing right now: 60, 30 or 0 (stopped).
+
+    `busy` = the marker row or the hover label is still moving.
+    """
+    if busy or not is_settled(state, fade_secs, A):
+        return 60
+    if state == "working":
+        return 60                          # the beam sweeps
+    if state in ("asking", "done"):
+        return 30                          # path shimmer / slow sea shimmer
+    if state == "confused":
+        return 60 if A.conf_t < CONFUSED_SETTLE_S + 0.6 else 0
+    return 0                               # idle and resting are still
+
+
+# ------------------------------------------------------------ session markers
+# With 2+ sessions open, one small capsule per session sits along the lower
+# arc of the bezel. Markers keep session order left to right and never cross;
+# the whole row turns like a bezel ring so the asking one lands at 6 o'clock.
+# Angles here are canvas angles: radians clockwise from 3 o'clock, y down.
+DOWN = pi / 2                 # 6 o'clock
+FLEET_MIN = 2                 # one session needs no marker: the lens is that session
+MAX_MARKERS = 5
+MARK_THICK = 2.6              # capsule width (pt)
+MARK_SLOT_PAD = 1.4           # the recessed slot is this much wider and longer
+MARK_PITCH = math.radians(18)
+MARK_HIT_HALF = math.radians(8.5)
+QUIET = (170, 182, 205)
+# shown state -> (colour, alpha, length in pt). Three classes readable at 1x:
+# amber long = asking, white capsule = active, short dim dot = idle.
+MARK_LOOK = {"asking": (AMBER, 1.0, 9.0),
+             "working": (WHITE, .60, 6.5), "done": (WHITE, .60, 6.5),
+             "confused": (WHITE, .60, 6.5),
+             "idle": (QUIET, .35, 3.5), "resting": (QUIET, .35, 3.5)}
+STATE_WORD = {"working": "working", "asking": "needs you", "idle": "idle",
+              "done": "done", "confused": "error", "resting": "resting"}
+
+
+def marker_sessions(fleet: list) -> list:
+    """The sessions that get a marker: none below FLEET_MIN, at most
+    MAX_MARKERS, asking sessions never cut, in session-key order."""
+    if len(fleet) < FLEET_MIN:
+        return []
+    asking_first = sorted(fleet, key=lambda r: r["effective_state"] != "asking")
+    return sorted(asking_first[:MAX_MARKERS], key=lambda r: r["_key"])
+
+
+def winning_asking(fleet: list) -> Optional[dict]:
+    """The asking session with the most recent event, if any."""
+    asking = [r for r in fleet if r.get("effective_state") == "asking"]
+    return max(asking, key=lambda r: float(r.get("ts", 0))) if asking else None
+
+
+def marker_angle(i: int, row_c: float) -> float:
+    """Canvas angle of marker i when row index row_c sits at 6 o'clock.
+    i < row_c lies left of 6 o'clock (toward 9)."""
+    return DOWN + (row_c - i) * MARK_PITCH
+
+
+def marker_pos(ang: float, sc: float = 1.0) -> tuple:
+    """Window position (pt) of a marker centre at canvas angle `ang`."""
+    return CX + R_MARK * sc * cos(ang), CY + R_MARK * sc * sin(ang)
+
+
+@dataclass
+class Marker:
+    id: str
+    folder: str = ""
+    state: str = "idle"           # the state the marker shows (see MarkerRow.sync)
+    rec: dict = field(default_factory=dict)   # session record, for focusing
+    ang: float = DOWN
+    a: float = 0.0                # overall alpha: fades in and out at 1.5/s
+    live: bool = True             # False once its session has gone
+    col: tuple = QUIET
+    col_a: float = .35
+    length: float = 3.5
+    ask_a: float = 0.0            # amber spill on the bezel (asking only)
+    tgt_col: tuple = QUIET
+    tgt_col_a: float = .35
+    tgt_length: float = 3.5
+    tgt_ask: float = 0.0
+
+
+class MarkerRow:
+    """The row of session markers and the spring that turns it."""
+
+    def __init__(self):
+        self.marks: dict = {}        # session key -> Marker
+        self.order: list = []        # keys currently laid out, left to right
+        self.row_c = 0.0             # the row index that sits at 6 o'clock
+        self.row_v = 0.0
+        self.ask_key: Optional[str] = None
+        self.frozen = False          # pointer near the object: hold the layout
+
+    def sync(self, sessions: list, lens_asking: bool, ask_key: Optional[str],
+             snap: bool = False) -> None:
+        """Take the latest marker sessions (see marker_sessions).
+
+        A session that has started asking keeps its quiet look until the lens
+        itself commits to asking, so the marker and the lens arm together.
+        """
+        self.ask_key = ask_key if lens_asking else None
+        keys = set()
+        for rec in sessions:
+            key = rec["_key"]
+            keys.add(key)
+            st = rec.get("effective_state", "idle")
+            if st == "asking" and not lens_asking:
+                st = "idle"
+            col, col_a, length = MARK_LOOK.get(st, MARK_LOOK["idle"])
+            m = self.marks.get(key)
+            if m is None:
+                m = self.marks[key] = Marker(id=key, col=col, col_a=col_a, length=length)
+            m.folder = rec.get("project") or "session"
+            m.state, m.rec, m.live = st, rec, True
+            m.tgt_col, m.tgt_col_a, m.tgt_length = col, col_a, length
+            m.tgt_ask = 1.0 if st == "asking" else 0.0
+            if snap:
+                m.col, m.col_a, m.length, m.ask_a, m.a = col, col_a, length, m.tgt_ask, 1.0
+        for key, m in self.marks.items():
+            if key not in keys:
+                m.live = False
+        if snap:
+            self.marks = {k: m for k, m in self.marks.items() if m.live}
+            self.order = sorted(self.marks)
+            self.row_c, self.row_v = self.centre(), 0.0
+            for i, key in enumerate(self.order):
+                self.marks[key].ang = marker_angle(i, self.row_c)
+
+    def centre(self) -> float:
+        """The row index that should sit at 6 o'clock: the asking session's,
+        otherwise the middle of the row."""
+        if self.ask_key in self.order and self.marks[self.ask_key].state == "asking":
+            return float(self.order.index(self.ask_key))
+        return (len(self.order) - 1) / 2
+
+    def step(self, dt: float) -> None:
+        if not self.frozen:
+            # Drop markers that have faded out, let waiting ones join.
+            self.marks = {k: m for k, m in self.marks.items() if m.live or m.a > 0.01}
+            self.order = sorted(self.marks)
+            target = self.centre()
+            t = 0.0
+            while t < dt - 1e-9:                     # the row turns as one ring
+                h = min(SUBSTEP, dt - t)
+                self.row_c, self.row_v = spring_step(self.row_c, self.row_v, target,
+                                                     60, 0.75, h)
+                t += h
+        else:
+            self.row_v = 0.0                         # frozen under the pointer
+        e = 1 - exp(-dt * 6)
+        for i, key in enumerate(self.order):
+            m = self.marks[key]
+            m.ang = marker_angle(i, self.row_c)
+            m.col = _mix(m.col, m.tgt_col, e)
+            m.col_a += (m.tgt_col_a - m.col_a) * e
+            m.length += (m.tgt_length - m.length) * e
+            m.ask_a += (m.tgt_ask - m.ask_a) * e
+            m.a = min(1.0, m.a + dt * 1.5) if m.live else max(0.0, m.a - dt * 1.5)
+
+    def visible(self) -> list:
+        return [self.marks[k] for k in self.order if self.marks[k].a > 0.01]
+
+    def busy(self) -> bool:
+        """True while anything in the row is still moving."""
+        if not self.frozen and (set(self.order) != set(self.marks)
+                                or abs(self.row_c - self.centre()) > 1e-3
+                                or abs(self.row_v) > 1e-3):
+            return True
+        for key in self.order:
+            m = self.marks[key]
+            if (abs(m.length - m.tgt_length) > 0.01 or abs(m.col_a - m.tgt_col_a) > 0.002
+                    or abs(m.ask_a - m.tgt_ask) > 0.002
+                    or max(abs(c - t) for c, t in zip(m.col, m.tgt_col)) > 0.5
+                    or (m.live and m.a < 1) or (not m.live and m.a > 0)):
+                return True
+        return False
+
+
+def hit_marker(x: float, y: float, markers: list, sc: float = 1.0) -> Optional[str]:
+    """The marker under window point (x, y), or None. A marker's hit area is a
+    ring segment from the glass edge out to the click mask, +-8.5 degrees
+    around it, so it never covers the glass and never overlaps a neighbour."""
+    dx, dy = x - CX, y - CY
+    r = math.hypot(dx, dy)
+    if r < R_GLASS * sc or r > MASK_R:
+        return None
+    ang = math.atan2(dy, dx)
+    for m in markers:
+        d = math.atan2(sin(ang - m.ang), cos(ang - m.ang))
+        if abs(d) <= MARK_HIT_HALF:
+            return m.id
+    return None
+
+
+def press_target(x: float, y: float, markers: list, sc: float = 1.0) -> tuple:
+    """What a press at window point (x, y) is aimed at: ("marker", key),
+    ("lens", None) or (None, None). Markers are tested before the lens."""
+    key = hit_marker(x, y, markers, sc)
+    if key is not None:
+        return "marker", key
+    if math.hypot(x - CX, y - CY) <= R_OUT * sc:
+        return "lens", None
+    return None, None
+
+
+def lens_click_session(shown_state: str, fleet: list) -> Optional[dict]:
+    """The session a click on the lens focuses, or None (do nothing).
+
+    The asking session if the lens shows asking; otherwise the only session,
+    if there is exactly one (the lens is that session). Otherwise nothing.
+    """
+    if shown_state == "asking":
+        rec = winning_asking(fleet)
+        if rec is not None:
+            return rec
+    if len(fleet) == 1:
+        return fleet[0]
+    return None
 
 
 # ------------------------------------------------------------------- renderer
-def _globe_path() -> QPainterPath:
+# render_scene() draws the whole object for one frame. It is a pure function
+# of (painter, palette, animation, markers, hover id): no widget, no clock, so
+# tools and tests can render offscreen. It draws in window points with the
+# object centre at (CX, CY); give the painter a device pixel ratio (or a
+# scale) for sharper output.
+#
+# Parts that do not change from frame to frame (bezel, sky and sea, tower,
+# reflection, glass) are drawn once into images and reused. They are keyed by
+# the device scale, the object scale and the settled palette's name.
+
+def _rng(seed: int):
+    """Park-Miller generator, the same one the mockup uses, so the particles
+    land in the same places."""
+    state = [seed]
+
+    def nxt() -> float:
+        state[0] = (state[0] * 16807) % 2147483647
+        return (state[0] - 1) / 2147483646
+    return nxt
+
+
+def _make_particles():
+    r = _rng(7)
+    stars = [(r() * 1.6 - .8, -0.9 + r() * 0.7, .45 + r() * .5) for _ in range(14)]
+    glints = []
+    for _ in range(80):
+        u, v, w, ph, f, sp = r(), r(), r(), r(), r(), r()
+        glints.append((u * 2 - 1, v ** 0.8, .4 + w * .8, ph * 2 * pi, .5 + f * 1.3,
+                       .01 + sp * .02))
+    path = []
+    for _ in range(68):
+        u = (r() + r() + r()) / 1.5 - 1     # clusters on the centre line
+        v, w, ph, f = r(), r(), r(), r()
+        path.append((u, v ** 0.7, .55 + w * 1.1, ph * 2 * pi, .5 + f))
+    return stars, glints, path
+
+
+STARS, GLINTS, PATH_GLINTS = _make_particles()
+
+BEAM_CORE = 0.8           # centre-line alpha of the beam shaft, x the beam alpha
+PATH_CORE = 0.6           # centre-line alpha of the light path's soft column
+LANDING_A = 0.34          # the warm pool where the path meets the rim
+HALO_GROW = 4.5           # pt the lamp halo grows at full flare
+FOG_MASSES = ((-.25, .45, 1.0), (.30, .38, -.7))   # (y in Rg, vertical scale, drift)
+# A Gaussian profile as (distance in sigmas, relative alpha). Used across the
+# beam and across the light path, so neither has a hard edge anywhere.
+GAUSS = ((0, 1), (.5, .8825), (1, .6065), (1.5, .3247), (2, .1353),
+         (2.5, .0439), (3, .0111), (3.5, 0))
+
+
+def _col(rgb, a: float = 1.0) -> QColor:
+    c = QColor(int(round(_clamp(rgb[0], 0, 255))), int(round(_clamp(rgb[1], 0, 255))),
+               int(round(_clamp(rgb[2], 0, 255))))
+    c.setAlphaF(_clamp(a))
+    return c
+
+
+def _conical(cx: float, cy: float, start: float) -> QConicalGradient:
+    """A conical gradient whose offset 0 sits at canvas angle `start`
+    (clockwise from 3 o'clock). Qt's own angles run counter-clockwise in
+    degrees, so callers that need a direction must give symmetric stops or
+    reverse them (offset o -> 1 - o)."""
+    return QConicalGradient(cx, cy, -math.degrees(start))
+
+
+def _gauss_conical(cx: float, cy: float, axis: float, sigma_turns: float,
+                   rgb, peak: float) -> QConicalGradient:
+    """A conical gradient with a Gaussian profile around canvas angle `axis`
+    (the axis sits at offset 0.5; the stops are symmetric)."""
+    g = _conical(cx, cy, axis - pi)
+    for d, rel in GAUSS:
+        a = _col(rgb, peak * rel)
+        g.setColorAt(_clamp(.5 - d * sigma_turns), a)
+        g.setColorAt(_clamp(.5 + d * sigma_turns), a)
+    return g
+
+
+def _circle(r: float, cx: float = 0.0, cy: float = 0.0) -> QPainterPath:
     path = QPainterPath()
-    path.addEllipse(QPointF(GCX, GCY), GR, GR)
+    path.addEllipse(QPointF(cx, cy), r, r)
     return path
 
 
-def render_scene(p: QPainter, state: str, t: float, A: Anim, pal: dict,
-                 caption: str = "", boats: Optional[dict] = None) -> None:
-    """Pure draw — testable offscreen. Painter is the full W×H widget."""
+def _annulus(r_out: float, r_in: float) -> QPainterPath:
+    path = _circle(r_out)
+    path.addEllipse(QPointF(0, 0), r_in, r_in)
+    path.setFillRule(Qt.OddEvenFill)
+    return path
+
+
+def _arc(r: float, a0: float, a1: float) -> QPainterPath:
+    """An open arc of radius r from canvas angle a0 to a1 (clockwise)."""
+    rect = QRectF(-r, -r, 2 * r, 2 * r)
+    path = QPainterPath()
+    path.arcMoveTo(rect, -math.degrees(a1))
+    path.arcTo(rect, -math.degrees(a1), math.degrees(a1 - a0))
+    return path
+
+
+GLASS_PATH = _circle(R_GLASS)
+FACE_RING = _annulus(R_FACE, R_GROOVE)
+
+
+def _tower_path(flip: bool = False) -> QPainterPath:
+    """Rock, tower, gallery and cap as one path, centred on x = 0.
+    flip=True mirrors it in the horizon (for the reflection)."""
+    R = R_GLASS
+    hor = HOR * R
+    y_t, y_b = TOWER_TOP * R, TOWER_BASE * R
+
+    def f(y):
+        return 2 * hor - y if flip else y
+    p = QPainterPath()
+    p.setFillRule(Qt.WindingFill)       # the parts overlap; fill their union
+    # rock: low and irregular, a little longer to the left
+    p.moveTo(-.42 * R, f(hor + .03 * R))
+    p.quadTo(-.32 * R, f(hor - .02 * R), -.21 * R, f(hor - .035 * R))
+    p.quadTo(-.12 * R, f(hor - .07 * R), -.02 * R, f(hor - .062 * R))
+    p.quadTo(.11 * R, f(hor - .066 * R), .19 * R, f(hor - .03 * R))
+    p.quadTo(.26 * R, f(hor - .005 * R), .31 * R, f(hor + .03 * R))
+    p.closeSubpath()
+    # tower body, tapered
+    p.moveTo(-TOWER_W_BOT / 2 * R, f(y_b))
+    p.lineTo(-TOWER_W_TOP / 2 * R, f(y_t))
+    p.lineTo(TOWER_W_TOP / 2 * R, f(y_t))
+    p.lineTo(TOWER_W_BOT / 2 * R, f(y_b))
+    p.closeSubpath()
+    # gallery
+    p.addRect(QRectF(-.08 * R, f(y_t) - (0 if flip else .024 * R), .16 * R, .024 * R))
+    # cap
+    lt = LANTERN_TOP * R
+    p.moveTo(-.058 * R, f(lt))
+    p.quadTo(0, f(lt - .08 * R), .058 * R, f(lt))
+    p.closeSubpath()
+    return p
+
+
+TOWER_PATH = _tower_path(False)
+TOWER_REFLECTION = _tower_path(True)
+
+
+# ---- the pieces, each drawn in lens coordinates (origin = lens centre, pt)
+def _draw_shadow(p: QPainter) -> None:
+    """The only thing ever drawn outside the bezel, and it is black."""
+    g = QRadialGradient(0, 1.5, R_OUT + 5)
+    g.setColorAt(0, _col((0, 0, 0), .30))
+    g.setColorAt(R_OUT * .94 / (R_OUT + 5), _col((0, 0, 0), .30))
+    g.setColorAt(1, _col((0, 0, 0), 0))
+    p.setBrush(g)
+    p.drawEllipse(QPointF(0, 1.5), R_OUT + 5, R_OUT + 5)
+
+
+def _draw_bezel(p: QPainter, b: float) -> None:
+    """Dark graphite bezel; b = palette brightness (resting dims it)."""
+    def shade(c):
+        return (c[0] * b, c[1] * b, c[2] * b)
     p.setPen(Qt.NoPen)
-
-    # Stand geometry hangs off the globe bottom so dome + base always seat
-    # together. GB = globe bottom y.
-    GB = GCY + GR
-
-    # Ground shadow (dark = safe on any wallpaper).
-    sh = QRadialGradient(GCX, GB + 27.0, 78)
-    c0 = QColor(10, 14, 20); c0.setAlphaF(0.22)
-    c1 = QColor(10, 14, 20); c1.setAlphaF(0.0)
-    sh.setColorAt(0, c0); sh.setColorAt(1, c1)
-    p.setBrush(QBrush(sh))
-    p.drawEllipse(QPointF(GCX, GB + 27.0), 78, 7)
-
-    # Walnut foot (the brass collar is drawn AFTER the glass so it overlaps
-    # and visually grips the dome bottom).
-    p.setBrush(QBrush(QColor(62, 44, 34)))
-    p.drawPolygon(QPolygonF([QPointF(GCX - 56, GB + 25), QPointF(GCX + 56, GB + 25),
-                             QPointF(GCX + 44, GB + 9), QPointF(GCX - 44, GB + 9)]))
-    p.setBrush(QBrush(QColor(46, 32, 25)))
-    p.drawEllipse(QPointF(GCX, GB + 25), 58, 7)
-
-    # ---- everything luminous lives INSIDE the dome ----
-    p.save()
-    p.setClipPath(_globe_path())
-
-    # Sky.
-    sky = QLinearGradient(0, GCY - GR, 0, SEA_Y)
-    sky.setColorAt(0.0, C(pal["sky_top"]))
-    sky.setColorAt(1.0, C(pal["sky_bot"]))
-    p.setBrush(QBrush(sky))
-    p.drawRect(QRectF(GCX - GR, GCY - GR, GR * 2, GR * 2))
-
-    # Sun (disc + soft in-sky glow).
-    if pal["sun_a"] > 0.02:
-        sx = GCX + GR * 0.42
-        sy = GCY - GR + pal["sun_y"] * (SEA_Y - (GCY - GR))
-        glow = QRadialGradient(sx, sy, 34)
-        glow.setColorAt(0, C(pal["sun_col"], 120 * pal["sun_a"]))
-        glow.setColorAt(1, C(pal["sun_col"], 0))
-        p.setBrush(QBrush(glow))
-        p.drawEllipse(QPointF(sx, sy), 34, 34)
-        p.setBrush(QBrush(C(pal["sun_col"], 235 * pal["sun_a"])))
-        p.drawEllipse(QPointF(sx, sy), 8.5, 8.5)
-
-    # Moon + stars (night).
-    if pal["star_a"] > 0.02:
-        a = pal["star_a"]
-        if a >= 0.5:   # moon only when truly night — the crescent "bite" disc
-            mx, my = GCX - GR * 0.42, GCY - GR * 0.52   # would show on dusk skies
-            p.setBrush(QBrush(QColor(236, 238, 224, int(220 * a))))
-            p.drawEllipse(QPointF(mx, my), 9, 9)
-            p.setBrush(QBrush(C(pal["sky_top"], 255)))   # bite = crescent
-            p.drawEllipse(QPointF(mx + 4.2, my - 2.4), 8.2, 8.2)
-        for x, y, ph in A.stars:
-            tw = 0.55 + 0.45 * sin(t * 1.7 + ph)
-            p.setBrush(QBrush(QColor(255, 255, 255, int(200 * a * tw))))
-            sxx, syy = GCX + x * GR, GCY + y * GR
-            if syy < SEA_Y - 6:
-                p.drawEllipse(QPointF(sxx, syy), 1.1, 1.1)
-
-    # Far clouds (behind the rainbow + island).
-    def draw_cloud(c, front: bool):
-        if (c["layer"] == 1) != front:
-            return
-        cx = GCX + c["x"] * GR * 1.1
-        cy = GCY - GR + c["y"] * (SEA_Y - (GCY - GR)) + 6 * sin(t * 0.3 + c["x"] * 3)
-        s = c["s"] * (1.15 if front else 0.85)
-        a = pal["cloud_a"] * (0.9 if front else 0.62)
-        p.setBrush(QBrush(C(pal["cloud"], 200 * a)))
-        for dx, dy, r in ((-14, 2, 9), (0, -3, 13), (13, 2, 9), (4, 4, 10)):
-            p.drawEllipse(QPointF(cx + dx * s, cy + dy * s), r * s, r * s * 0.78)
-
-    for c in A.clouds:
-        draw_cloud(c, front=False)
-
-    # Rainbow (done) — arcs over the sea.
-    if pal["rainbow_a"] > 0.02:
-        cols = [(255, 90, 90), (255, 170, 80), (255, 230, 110),
-                (120, 210, 130), (110, 160, 235), (150, 110, 220)]
-        ra = pal["rainbow_a"]
-        p.setBrush(Qt.NoBrush)
-        for i, col in enumerate(cols):
-            r = GR * 0.86 - i * 4.6
-            pen = QPen(C(col, 70 * ra)); pen.setWidthF(4.6)
-            p.setPen(pen)
-            p.drawArc(QRectF(GCX - r, SEA_Y - r, r * 2, r * 2), 25 * 16, 130 * 16)
-        p.setPen(Qt.NoPen)
-
-    # Sea.
-    sea = QLinearGradient(0, SEA_Y, 0, GCY + GR)
-    sea.setColorAt(0.0, C(pal["sea_top"]))
-    sea.setColorAt(1.0, C(pal["sea_bot"]))
-    p.setBrush(QBrush(sea))
-    p.drawRect(QRectF(GCX - GR, SEA_Y, GR * 2, GR))
-    # Wave strips.
-    for k in range(3):
-        base = SEA_Y + 7 + k * 13
-        path = QPainterPath(QPointF(GCX - GR, base))
-        x = GCX - GR
-        while x <= GCX + GR:
-            path.lineTo(x, base + 2.8 * sin(x * 0.05 + t * (1.1 + 0.3 * k) + k * 1.7))
-            x += 7
-        path.lineTo(GCX + GR, base + 11)
-        path.lineTo(GCX - GR, base + 11)
-        path.closeSubpath()
-        p.setBrush(QBrush(C(pal["sea_hi"], 46 - k * 10)))
-        p.drawPath(path)
-
-    # ---- island + cottage + lighthouse ----
-    amb = pal["amb"]
-    ix, iy = GCX, SEA_Y + 4
-    rock = QPainterPath(QPointF(ix - GR * 0.52, iy + 13))
-    for px, py in ((-0.52, 0.0), (-0.38, -0.085), (-0.22, -0.05), (-0.05, -0.10),
-                   (0.14, -0.06), (0.30, -0.095), (0.45, -0.03), (0.52, 0.0)):
-        rock.lineTo(ix + GR * px, iy + GR * py)
-    rock.lineTo(ix + GR * 0.52, iy + 13)
-    rock.closeSubpath()
-    p.setBrush(QBrush(C(mul((64, 70, 82), amb))))
-    p.drawPath(rock)
-    grass = QPainterPath(QPointF(ix - GR * 0.40, iy - GR * 0.062))
-    for px, py in ((-0.40, -0.062), (-0.22, -0.075), (-0.05, -0.115),
-                   (0.14, -0.082), (0.30, -0.110), (0.42, -0.045)):
-        grass.lineTo(ix + GR * px, iy + GR * py)
-    grass.lineTo(ix + GR * 0.42, iy - GR * 0.012)
-    grass.lineTo(ix - GR * 0.40, iy - GR * 0.022)
-    grass.closeSubpath()
-    p.setBrush(QBrush(C(mul((96, 142, 92), amb))))
-    p.drawPath(grass)
-    # Cottage (left), with the warm window that carries 'resting'.
-    hx, hy = ix - GR * 0.30, iy - GR * 0.10
-    p.setBrush(QBrush(C(mul((168, 148, 124), amb))))
-    p.drawRect(QRectF(hx - 15, hy - 16, 30, 16))
-    p.setBrush(QBrush(C(mul((122, 76, 62), amb))))
-    p.drawPolygon(QPolygonF([QPointF(hx - 18, hy - 16), QPointF(hx + 18, hy - 16),
-                             QPointF(hx, hy - 27)]))
-    if pal["window_a"] > 0.02:
-        p.setBrush(QBrush(C((255, 214, 130), 235 * pal["window_a"])))
-        p.drawRoundedRect(QRectF(hx - 7, hy - 12, 6.5, 7.5), 1.5, 1.5)
-    p.setBrush(QBrush(C(mul((84, 60, 48), amb))))
-    p.drawRoundedRect(QRectF(hx + 3, hy - 11, 6, 11), 1.5, 1.5)
-
-    # Lighthouse tower (right of center).
-    tx = ix + GR * 0.14
-    base_y = iy - GR * 0.09
-    top_y = base_y - GR * 0.62
-    tower = QPolygonF([QPointF(tx - 13, base_y), QPointF(tx + 13, base_y),
-                       QPointF(tx + 8.5, top_y), QPointF(tx - 8.5, top_y)])
-    p.setBrush(QBrush(C(mul((238, 236, 228), amb))))
-    p.drawPolygon(tower)
-    # Two red bands (interpolate the taper).
-    for frac in (0.30, 0.66):
-        yb = base_y + (top_y - base_y) * frac
-        hw = 13 + (8.5 - 13) * frac
-        bh = GR * 0.085
-        hw2 = 13 + (8.5 - 13) * min(1.0, frac + bh / (base_y - top_y))
-        p.setBrush(QBrush(C(mul((196, 74, 64), amb))))
-        p.drawPolygon(QPolygonF([QPointF(tx - hw, yb), QPointF(tx + hw, yb),
-                                 QPointF(tx + hw2, yb - bh), QPointF(tx - hw2, yb - bh)]))
-    # Gallery + lamp room.
-    p.setBrush(QBrush(C(mul((70, 76, 88), amb))))
-    p.drawRoundedRect(QRectF(tx - 11.5, top_y - 4, 23, 4.5), 1.5, 1.5)
-    lamp_y = top_y - 10.5
-    p.setBrush(QBrush(C(mul((58, 64, 76), amb))))
-    p.drawRect(QRectF(tx - 7.5, top_y - 13, 15, 9.5))
-    if pal["lamp_a"] > 0.02:                     # the lamp itself
-        la = min(1.0, pal["lamp_a"])
-        g = QRadialGradient(tx, lamp_y, 13)
-        g.setColorAt(0, C(pal["beam"], 235 * la))
-        g.setColorAt(1, C(pal["beam"], 0))
-        p.setBrush(QBrush(g))
-        p.drawEllipse(QPointF(tx, lamp_y), 13, 13)
-        p.setBrush(QBrush(C(mul(pal["beam"], 1.15), 245 * la)))
-        p.drawEllipse(QPointF(tx, lamp_y), 4.2, 4.2)
-    p.setBrush(QBrush(C(mul((180, 70, 60), amb))))   # cap
-    p.drawPolygon(QPolygonF([QPointF(tx - 8.5, top_y - 13), QPointF(tx + 8.5, top_y - 13),
-                             QPointF(tx, top_y - 21)]))
-
-    # ---- THE BEAM ----
-    if pal["beam_a"] > 0.02 and pal["lamp_a"] > 0.02:
-        th = A.beam_th
-        pulse = 1.0
-        hw = 0.105
-        if state == "asking":
-            pulse = 0.74 + 0.26 * sin(t * 2 * pi * 1.3)
-            hw = 0.165
-        L = GR * 1.9
-        d0 = QPointF(cos(th), sin(th))
-        e1 = QPointF(cos(th + hw), sin(th + hw))
-        e2 = QPointF(cos(th - hw), sin(th - hw))
-        org = QPointF(tx, lamp_y)
-        beam_a = pal["beam_a"] * pulse
-        for ddir, fa in ((1.0, 1.0), (-1.0, 0.38)):
-            if state == "asking" and ddir < 0:
-                continue                          # single decisive beam at YOU
-            poly = QPolygonF([org,
-                              QPointF(org.x() + ddir * L * e1.x(),
-                                      org.y() + ddir * L * e1.y()),
-                              QPointF(org.x() + ddir * L * e2.x(),
-                                      org.y() + ddir * L * e2.y())])
-            grad = QLinearGradient(org, QPointF(org.x() + ddir * L * d0.x(),
-                                                org.y() + ddir * L * d0.y()))
-            grad.setColorAt(0.0, C(pal["beam"], 215 * beam_a * fa))
-            grad.setColorAt(0.45, C(pal["beam"], 110 * beam_a * fa))
-            grad.setColorAt(1.0, C(pal["beam"], 0))
-            p.setBrush(QBrush(grad))
-            p.drawPolygon(poly)
-
-    # One boat per session (2+ live sessions only).
-    if boats:
-        _draw_boats(p, boats, t, pal)
-
-    # Near clouds (in front of the island for depth).
-    for c in A.clouds:
-        draw_cloud(c, front=True)
-
-    # Rain (confused).
-    if pal["rain_a"] > 0.02:
-        pen = QPen(QColor(190, 210, 230, int(120 * pal["rain_a"])))
-        pen.setWidthF(1.1)
-        p.setPen(pen)
-        for r in A.rain:
-            rx, ry = GCX + r["x"] * GR, GCY + r["y"] * GR
-            p.drawLine(QPointF(rx, ry), QPointF(rx - 2.4, ry + r["ln"]))
-        p.setPen(Qt.NoPen)
-
-    # Lightning — sky flash + one jagged bolt.
-    fdt = t - A.flash_t0
-    if 0.0 <= fdt <= 0.22 and pal["rain_a"] > 0.3:
-        fa = exp(-fdt * 16)
-        p.setBrush(QBrush(QColor(255, 255, 255, int(90 * fa))))
-        p.drawRect(QRectF(GCX - GR, GCY - GR, GR * 2, GR * 2))
-        rng = random.Random(A.bolt_seed)
-        bx = GCX + rng.uniform(-0.55, 0.55) * GR
-        pen = QPen(QColor(255, 255, 230, int(230 * fa)))
-        pen.setWidthF(1.8)
-        p.setPen(pen)
-        y0 = GCY - GR * 0.72
-        pts = [QPointF(bx, y0)]
-        while pts[-1].y() < SEA_Y - 4:
-            last = pts[-1]
-            pts.append(QPointF(last.x() + rng.uniform(-9, 9),
-                               last.y() + rng.uniform(9, 17)))
-        for i in range(len(pts) - 1):
-            p.drawLine(pts[i], pts[i + 1])
-        p.setPen(Qt.NoPen)
-
-    # Gulls.
-    if pal["gull"] > 0.05:
-        pen = QPen(C(mul((40, 50, 60), 1.0), int(210 * pal["gull"])))
-        pen.setWidthF(1.6)
-        p.setPen(pen)
-        for g in A.gulls:
-            gx = GCX + g["x"] * GR
-            gy = GCY - GR * 0.45 + g["y"] * GR + 2.5 * sin(t * 2 + g["ph"])
-            flap = 3.2 * sin(t * 7 + g["ph"])
-            for sgn in (-1, 1):
-                p.drawLine(QPointF(gx, gy),
-                           QPointF(gx + sgn * 5.5, gy - 2.5 - flap * 0.4))
-        p.setPen(Qt.NoPen)
-
-    p.restore()   # ---- end dome clip ----
-
-    # Signal flag on the gallery (hoists while asking). Drawn after the clip
-    # but geometrically inside the dome.
-    if A.flag > 0.03 and pal["flag_a"] > 0.02:
-        fa = A.flag * pal["flag_a"]
-        mast_top = top_y - 34
-        p.setPen(QPen(C(mul((70, 76, 88), amb), 230), 1.4))
-        p.drawLine(QPointF(tx + 9, top_y - 13), QPointF(tx + 9, mast_top))
-        p.setPen(Qt.NoPen)
-        hoist_y = top_y - 13 + (mast_top - (top_y - 13)) * A.flag
-        wavef = sin(t * 6.0) * 2.2
-        flagpoly = QPolygonF([QPointF(tx + 9, hoist_y),
-                              QPointF(tx + 9 + 14, hoist_y + 2 + wavef * 0.4),
-                              QPointF(tx + 9, hoist_y + 8)])
-        p.setBrush(QBrush(C((255, 170, 60), 240 * fa)))
-        p.drawPolygon(flagpoly)
-
-    # Glass: rim + specular. ON the dome shape = safe over any wallpaper.
+    p.setBrush(_col((0, 0, 0), .85))               # outer hairline holds the edge on white
+    p.drawEllipse(QPointF(0, 0), R_OUT, R_OUT)
+    g = QLinearGradient(0, -R_FACE, 0, R_FACE)     # anodised face, lit from above
+    g.setColorAt(0, _col(shade((52, 54, 58))))
+    g.setColorAt(.45, _col(shade((27, 28, 31))))
+    g.setColorAt(1, _col(shade((14, 14, 16))))
+    p.setBrush(g)
+    p.drawEllipse(QPointF(0, 0), R_FACE, R_FACE)
+    sheen = _conical(0, 0, -0.9)                   # faint brushed sheen, no ticks
+    for o, a in ((0, .05), (.13, 0), (.25, .025), (.38, 0), (.5, .04), (.63, 0),
+                 (.75, .02), (.88, 0), (1, .05)):
+        sheen.setColorAt(1 - o, _col((255, 255, 255), a * b))   # Qt runs the other way
+    p.setBrush(sheen)
+    p.drawEllipse(QPointF(0, 0), R_FACE, R_FACE)
+    g = QLinearGradient(0, -R_FACE, 0, R_FACE)     # catch-light on the outer edge
+    g.setColorAt(0, _col((255, 255, 255), .25 * b))
+    g.setColorAt(.35, _col((255, 255, 255), .06 * b))
+    g.setColorAt(.8, _col((255, 255, 255), .02))
+    g.setColorAt(1, _col((255, 255, 255), .10 * b))
     p.setBrush(Qt.NoBrush)
-    p.setPen(QPen(QColor(30, 45, 62, 120), 2.4))
-    p.drawEllipse(QPointF(GCX, GCY), GR, GR)
-    p.setPen(QPen(QColor(255, 255, 255, 46), 1.2))
-    p.drawEllipse(QPointF(GCX, GCY), GR - 2.2, GR - 2.2)
-    spec = QPainterPath()
-    spec.moveTo(GCX - GR * 0.62, GCY - GR * 0.55)
-    spec.quadTo(GCX - GR * 0.30, GCY - GR * 0.88,
-                GCX + GR * 0.10, GCY - GR * 0.80)
-    p.setPen(QPen(QColor(255, 255, 255, 60), 5.5, Qt.SolidLine, Qt.RoundCap))
-    p.drawPath(spec)
-    p.setPen(QPen(QColor(255, 255, 255, 30), 2.5, Qt.SolidLine, Qt.RoundCap))
-    spec2 = QPainterPath()
-    spec2.moveTo(GCX - GR * 0.72, GCY - GR * 0.28)
-    spec2.quadTo(GCX - GR * 0.78, GCY - GR * 0.02,
-                 GCX - GR * 0.62, GCY + GR * 0.30)
-    p.drawPath(spec2)
+    p.setPen(QPen(QBrush(g), .7))
+    p.drawEllipse(QPointF(0, 0), R_FACE - .35, R_FACE - .35)
+    p.setPen(Qt.NoPen)                             # groove around the glass
+    p.setBrush(QColor(0, 0, 0))
+    p.drawEllipse(QPointF(0, 0), R_GROOVE, R_GROOVE)
+    g = QLinearGradient(0, -R_GROOVE, 0, R_GROOVE)  # ...with a faint lit lower lip
+    g.setColorAt(0, _col((255, 255, 255), 0))
+    g.setColorAt(1, _col((255, 255, 255), .14 * b))
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QBrush(g), .5))
+    p.drawEllipse(QPointF(0, 0), R_GROOVE - .25, R_GROOVE - .25)
     p.setPen(Qt.NoPen)
 
-    # Brass collar — over the glass so the dome reads as seated, not floating.
-    collar = QLinearGradient(GCX - 50, 0, GCX + 50, 0)
-    collar.setColorAt(0.0, QColor(120, 92, 48))
-    collar.setColorAt(0.5, QColor(196, 158, 92))
-    collar.setColorAt(1.0, QColor(110, 84, 44))
-    p.setBrush(QBrush(collar))
-    p.drawRoundedRect(QRectF(GCX - 50, GB - 7, 100, 16), 6, 6)
-    p.setBrush(QBrush(QColor(60, 44, 26, 90)))   # seam shading
-    p.drawRoundedRect(QRectF(GCX - 50, GB - 7, 100, 4), 2, 2)
 
-    # Caption chip (forced / tour modes only).
-    if caption:
-        f = QFont("Menlo", 9); f.setBold(True)
-        p.setFont(f)
-        wpx = len(caption) * 7 + 16
-        rect = QRectF(GCX - wpx / 2, 6, wpx, 16)
-        p.setBrush(QBrush(QColor(18, 28, 40, 150)))
-        p.drawRoundedRect(rect, 8, 8)
-        p.setPen(QColor(225, 238, 248, 220))
-        p.drawText(rect, Qt.AlignCenter, caption)
-        p.setPen(Qt.NoPen)
+def _draw_back(p: QPainter, pal: dict) -> None:
+    """Sky, horizon glow, stars, sea and the horizon hairline."""
+    R = R_GLASS
+    hor = HOR * R
+    g = QLinearGradient(0, -R, 0, hor)
+    g.setColorAt(0, _col(pal["sky_top"]))
+    g.setColorAt(1, _col(pal["sky_hor"]))
+    p.fillRect(QRectF(-R, -R, 2 * R, hor + R + 1), g)
+    if pal["hor_a"] > 0.002:                       # horizon glow, squashed
+        p.save()
+        p.translate(0, hor)
+        p.scale(1, .30)
+        g = QRadialGradient(0, 0, R * 1.15)
+        g.setColorAt(0, _col(pal["hor"], pal["hor_a"]))
+        g.setColorAt(1, _col(pal["hor"], 0))
+        p.fillRect(QRectF(-R * 1.2, -R * 1.2, R * 2.4, R * 2.4), g)
+        p.restore()
+    if pal["star_a"] > 0.01:                       # fixed stars; they never twinkle
+        for u, v, s in STARS:
+            p.setBrush(_col((210, 218, 236), pal["star_a"] * (0.4 + 0.6 * s)))
+            r = max(0.35, s * 0.5)
+            p.drawEllipse(QPointF(u * R, v * R), r, r)
+    g = QLinearGradient(0, hor, 0, R)              # sea
+    g.setColorAt(0, _col(pal["sea_top"]))
+    g.setColorAt(1, _col(pal["sea_bot"]))
+    p.fillRect(QRectF(-R, hor, 2 * R, R - hor), g)
+    if pal["line_a"] > 0.002:                      # crisp horizon hairline
+        p.fillRect(QRectF(-R, hor - .25, 2 * R, .5), _col(pal["hor"], pal["line_a"]))
+
+
+def _draw_glints(p: QPainter, pal: dict, A: Anim) -> None:
+    """Thin dashes on the sea, spaced in perspective. They move only on the
+    sea clock, so they stand still when the sea is stopped."""
+    if pal["glint_a"] < 0.01:
+        return
+    R = R_GLASS
+    hor = HOR * R
+    colour = _col(pal["glint"])
+    for u0, v, w, ph, f, sp in GLINTS:
+        a = pal["glint_a"] * (0.5 + 0.5 * sin(A.sea_t * f + ph)) * (0.35 + 0.65 * v)
+        if a < 0.01:
+            continue
+        y = hor + v ** 1.5 * (R - hor) + 1
+        u = ((u0 + A.sea_t * sp + 1) % 2 + 2) % 2 - 1
+        colour.setAlphaF(_clamp(a))
+        p.setBrush(colour)
+        p.drawEllipse(QPointF(u * R, y), (1.5 + v * 7) * w / 2, max(0.3, 0.2 + v * 0.35))
+
+
+def _draw_reflection_strips(p: QPainter, pal: dict) -> None:
+    """The mirrored rock and tower cut into unshifted strips, each at its own
+    alpha (fainter with depth). Cached; the per-frame wobble shifts strips."""
+    R = R_GLASS
+    hor = HOR * R
+    y, i = hor, 0
+    while y < hor + R * .5:
+        p.save()
+        p.setClipRect(QRectF(-R, y, 2 * R, 1.2))
+        p.setBrush(_col(pal["tower"], 0.42 * (1 - (y - hor) / (R * .5))))
+        p.drawPath(TOWER_REFLECTION)
+        p.restore()
+        y += 1.8
+        i += 1
+
+
+def _strip_offset(i: int, sea_t: float) -> float:
+    return sin(i * 1.7 + sea_t * 1.1) * 0.9 * (1 + i * 0.08)
+
+
+def _draw_tower(p: QPainter, pal: dict) -> None:
+    """Rock and tower, shaded like a cylinder lit from the right. The rim
+    light lives only in this gradient (no outline)."""
+    R = R_GLASS
+    g = QLinearGradient(-.1 * R, 0, .1 * R, 0)
+    g.setColorAt(0, _col(_mix(pal["tower"], (0, 0, 0), .35)))
+    g.setColorAt(.62, _col(pal["tower"]))
+    g.setColorAt(1, _col(_mix(pal["tower"], pal["rim"], pal["rim_a"])))
+    p.setBrush(g)
+    p.drawPath(TOWER_PATH)
+
+
+def _draw_lantern(p: QPainter, pal: dict, lamp_on: float) -> None:
+    R = R_GLASS
+    y_t, lt = TOWER_TOP * R, LANTERN_TOP * R
+    rect = QRectF(-.045 * R, lt, .09 * R, y_t - lt)
+    if lamp_on > 0.02:
+        g = QLinearGradient(0, lt, 0, y_t)
+        g.setColorAt(0, _col(pal["lamp"], 0.15 + 0.75 * lamp_on))
+        g.setColorAt(1, _col(pal["lamp"], 0.1 + 0.5 * lamp_on))
+        p.fillRect(rect, g)
+    else:
+        p.fillRect(rect, _col(_mix(pal["tower"], (60, 66, 80), .4)))
+    mullion = _col(pal["tower"], .45)
+    p.fillRect(QRectF(-.024 * R, lt, .005 * R, y_t - lt), mullion)
+    p.fillRect(QRectF(.019 * R, lt, .005 * R, y_t - lt), mullion)
+
+
+def _draw_fog(p: QPainter, pal: dict, A: Anim) -> None:
+    """A thin grey veil plus two very wide, soft fog masses (confused)."""
+    R = R_GLASS
+    fa = pal["fog_a"]
+    p.fillRect(QRectF(-R, -R, 2 * R, 2 * R), _col((118, 121, 128), fa * .04))
+    for v, h, direction in FOG_MASSES:
+        p.save()
+        p.translate(sin(A.fog_t * 0.21 * direction + v * 9) * R * .18, v * R)
+        p.scale(1, h)
+        g = QRadialGradient(0, 0, R * 1.3)
+        g.setColorAt(0, _col((140, 143, 150), fa * .10))
+        g.setColorAt(1, _col((140, 143, 150), 0))
+        p.fillRect(QRectF(-R * 1.4, -R * 1.4, R * 2.8, R * 2.8), g)
+        p.restore()
+
+
+def _draw_lamp(p: QPainter, pal: dict, A: Anim, lamp_on: float) -> None:
+    """The lamp's glow: one optical gesture. The halo grows a little and gets
+    hotter when the lamp faces you, with one swell after the catch."""
+    if lamp_on <= 0.01:
+        return
+    facing = max(0.0, cos(A.phi)) ** 8 if pal["beam_a"] > 0.02 else 0.0
+    F = _clamp(pal["flare"] * facing * A.swell * lamp_on, 0, 1.25)
+    F1 = min(1.0, F)
+    ly = LAMP_Y * R_GLASS
+    gr = pal["halo"] + HALO_GROW * F
+    if gr <= 0.05:
+        return
+    lamp = pal["lamp"]
+    g = QRadialGradient(0, ly, gr)
+    g.setColorAt(0, _col(_mix(lamp, (255, 255, 255), .55 + .35 * F1), lamp_on))
+    g.setColorAt(.18, _col(lamp, lamp_on * (0.55 + 0.4 * F1)))
+    g.setColorAt(.45, _col(lamp, lamp_on * 0.16 * (0.5 + F)))
+    g.setColorAt(.72, _col(lamp, lamp_on * 0.04 * (0.5 + F)))
+    g.setColorAt(1, _col(lamp, 0))
+    p.setBrush(g)
+    p.drawEllipse(QPointF(0, ly), gr, gr)
+
+
+def _draw_glass(p: QPainter) -> None:
+    """Edge darkening and one soft top highlight. Same for every state."""
+    R = R_GLASS
+    g = QRadialGradient(QPointF(0, 0), R * 1.02, QPointF(0, -.08 * R), R * .62)
+    g.setColorAt(0, _col((0, 0, 0), 0))
+    g.setColorAt(1, _col((0, 0, 0), .55))
+    p.fillRect(QRectF(-R, -R, 2 * R, 2 * R), g)
+    crescent = _circle(R * .965)
+    crescent.addEllipse(QPointF(0, R * .10), R * .985, R * .985)
+    crescent.setFillRule(Qt.OddEvenFill)
+    g = QLinearGradient(0, -R, 0, -R * .2)
+    g.setColorAt(0, _col((255, 255, 255), .09))
+    g.setColorAt(1, _col((255, 255, 255), 0))
+    p.setBrush(g)
+    p.drawPath(crescent)
+
+
+# ---- light: soft shafts drawn in a small offscreen layer
+_layers: dict = {}
+
+
+def _light_layer(p: QPainter, k: float, paint: Callable[[QPainter], None]) -> None:
+    """Paint into a glass-sized image at k device px per pt, then lay it over
+    p. Lets a conical (across) profile be multiplied by a length falloff with
+    DestinationIn without touching the scene underneath."""
+    n = math.ceil(2 * R_GLASS * k) + 2
+    img = _layers.get(n)
+    if img is None:
+        if len(_layers) > 8:
+            _layers.clear()
+        img = _layers[n] = QImage(n, n, QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    q = QPainter(img)
+    q.setRenderHint(QPainter.Antialiasing, True)
+    q.setPen(Qt.NoPen)
+    q.translate(n / 2, n / 2)
+    q.scale(k, k)
+    paint(q)
+    q.end()
+    s = n / 2 / k
+    p.drawImage(QRectF(-s, -s, 2 * s, 2 * s), img)
+
+
+def _draw_beam(p: QPainter, pal: dict, A: Anim, beam_a: float, k: float) -> None:
+    """The beam turns in a horizontal plane seen from the side, so its drawn
+    length is |sin(phi)| (foreshortening). phi = 0 points at you."""
+    R = R_GLASS
+    sx = sin(A.phi)
+    L = R * (0.7 if pal["fog_a"] > .5 else 2.1) * abs(sx) ** 0.85
+    aa = beam_a * (0.75 if cos(A.phi) < 0 else 1.0)    # a little dimmer behind the tower
+    if L < 1 / k or aa <= 0.002:
+        return
+    direction = 1.0 if sx > 0 else -1.0
+    ly = LAMP_Y * R
+    col = pal["beam"]
+    spread = R * 0.20 * pal["beam_w"] * (0.35 + 0.65 * abs(sx))   # far-end half-height
+    h0 = 0.9                                                       # half-height at the lamp
+    # a soft haze the beam lights in the sky: adds area, not glare
+    p.save()
+    p.translate(direction * L * 0.45, ly)
+    p.scale(1, 0.22)
+    g = QRadialGradient(0, 0, L * 0.75)
+    g.setColorAt(0, _col(col, aa * 0.12))
+    g.setColorAt(1, _col(col, 0))
+    p.fillRect(QRectF(-L, -L, 2 * L, 2 * L), g)
+    p.restore()
+    # The shaft: a Gaussian across the beam (a conical gradient whose apex
+    # sits just behind the lamp, so it is h0 thick at the lamp and `spread`
+    # at the far end), times a radial falloff along its length.
+    half = math.atan(max(0.3, spread - h0) / L)
+    apex = -direction * h0 / math.tan(half)
+
+    def paint(q: QPainter) -> None:
+        axis = 0.0 if direction > 0 else pi
+        q.fillRect(QRectF(-R, -R, 2 * R, 2 * R),
+                   _gauss_conical(apex, ly, axis, half / 2 / (2 * pi), col, aa * BEAM_CORE))
+        q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        m = QRadialGradient(0, ly, L)
+        m.setColorAt(0, _col((0, 0, 0), 1))
+        m.setColorAt(.08, _col((0, 0, 0), 1))
+        m.setColorAt(.55, _col((0, 0, 0), .3))
+        m.setColorAt(1, _col((0, 0, 0), 0))
+        q.fillRect(QRectF(-R, -R, 2 * R, 2 * R), m)
+    _light_layer(p, k, paint)
+
+
+def _path_geometry() -> tuple:
+    R = R_GLASS
+    top = HOR * R + .05 * R
+    half = math.atan(0.38 * R / (R - top))     # the angle of +-0.38 Rg at the rim
+    return top, half
+
+
+def _paint_path_column(q: QPainter, pal: dict, path_e: float) -> None:
+    """The soft column of the light path: in perspective a path of light on
+    water is a narrow triangle with its apex on the horizon, so it is a
+    conical Gaussian around a vertical axis, times a vertical falloff that
+    also carries the unroll. No edge anywhere."""
+    R = R_GLASS
+    top, half = _path_geometry()
+    reach = top + (R - top) * path_e
+    rect = QRectF(-R, top, 2 * R, R - top)
+    q.fillRect(rect, _gauss_conical(0, top, DOWN, half / 2 / (2 * pi), pal["lamp"],
+                                    PATH_CORE * pal["path_a"] * path_e))
+    q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    m = QLinearGradient(0, top, 0, max(reach, top + 0.01))
+    m.setColorAt(0, _col((0, 0, 0), 0))
+    m.setColorAt(.12, _col((0, 0, 0), 1))
+    m.setColorAt(.8, _col((0, 0, 0), .6))
+    m.setColorAt(1, _col((0, 0, 0), .45 * path_e ** 4))
+    q.fillRect(rect, m)
+
+
+def _draw_path_glints(p: QPainter, pal: dict, A: Anim, path_e: float) -> None:
+    """Thin horizontal dashes, densest and brightest on the centre line. Their
+    +-12 % shimmer is the only motion once asking has settled."""
+    R = R_GLASS
+    top, half = _path_geometry()
+    path_a = pal["path_a"] * path_e
+    tan_h = math.tan(half)
+    colour = QColor()
+    for u, v, w, ph, f in PATH_GLINTS:
+        if v > path_e:
+            continue
+        centre = exp(-1.6 * u * u)                  # 1 on the centre line, 0.2 at the edge
+        tw = 0.88 + 0.12 * sin(A.path_t * f + ph)
+        a = path_a * tw * centre * (0.3 + 0.7 * v)
+        if a < 0.01:
+            continue
+        y = top + v ** 1.25 * (R - top)
+        x = u * (1.2 + (y - top) * tan_h * 1.15)
+        c = _mix(pal["lamp"], (255, 240, 220), 0.55 * centre)
+        colour.setRgbF(_clamp(c[0] / 255), _clamp(c[1] / 255), _clamp(c[2] / 255), _clamp(a))
+        p.setBrush(colour)
+        p.drawEllipse(QPointF(x, y), (1.6 + 2.4 * v) * w, 0.17 + 0.17 * v)
+    # the warm pool where the path meets the rim
+    p.save()
+    p.translate(0, R)
+    p.scale(1, 0.6)
+    g = QRadialGradient(0, 0, R * 0.3)
+    g.setColorAt(0, _col(AMBER, LANDING_A * path_a * pal["warm"]))
+    g.setColorAt(1, _col(AMBER, 0))
+    p.fillRect(QRectF(-R * .3, -R * .3, R * .6, R * .3), g)
+    p.restore()
+
+
+def _draw_warm_bezel(p: QPainter, warm: float) -> None:
+    """Asking: the bezel face warms around 6 o'clock, under the path."""
+    p.save()
+    p.setClipPath(FACE_RING, Qt.IntersectClip)
+    g = _conical(0, 0, DOWN - pi)               # offset 0.5 = 6 o'clock (symmetric stops)
+    for o, a in ((.30, 0), (.42, .22), (.5, .5), (.58, .22), (.70, 0)):
+        g.setColorAt(o, _col(AMBER, warm * a))
+    p.fillRect(QRectF(-R_OUT, -R_OUT, 2 * R_OUT, 2 * R_OUT), g)
+    p.restore()
+
+
+def _half_arc(length: float) -> float:
+    """Half-angle of a round-capped arc stroke whose total length is `length`."""
+    return max(0.001, (length - MARK_THICK) / 2 / R_MARK)
+
+
+def _draw_marker(p: QPainter, m: Marker, hovered: bool) -> None:
+    if m.a < 0.01:
+        return
+    th = m.ang
+    if m.ask_a > 0.01:                           # amber light spills onto the bezel
+        x, y = R_MARK * cos(th), R_MARK * sin(th)
+        p.save()
+        p.setClipPath(FACE_RING, Qt.IntersectClip)
+        g = QRadialGradient(x, y, 8)
+        g.setColorAt(0, _col(AMBER, .38 * m.ask_a * m.a))
+        g.setColorAt(1, _col(AMBER, 0))
+        p.fillRect(QRectF(x - 9, y - 9, 18, 18), g)
+        p.restore()
+    p.setBrush(Qt.NoBrush)
+    hs = _half_arc(m.length + MARK_SLOT_PAD)     # recessed slot
+    p.setPen(QPen(_col((0, 0, 0), .85 * m.a), MARK_THICK + MARK_SLOT_PAD,
+                  Qt.SolidLine, Qt.RoundCap))
+    p.drawPath(_arc(R_MARK, th - hs, th + hs))
+    h = _half_arc(m.length)                      # lit capsule
+    p.setPen(QPen(_col(m.col, m.col_a * m.a), MARK_THICK, Qt.SolidLine, Qt.RoundCap))
+    p.drawPath(_arc(R_MARK, th - h, th + h))
+    if hovered:                                  # hairlines around the slot
+        p.setPen(QPen(_col((255, 255, 255), .35), .5))
+        off = MARK_THICK / 2 + 1.3
+        p.drawPath(_arc(R_MARK + off, th - hs - .03, th + hs + .03))
+        p.drawPath(_arc(R_MARK - off, th - hs - .03, th + hs + .03))
+    p.setPen(Qt.NoPen)
+
+
+# ---- caching
+_cache: dict = {}
+_NOISE: list = []
+
+
+def _noise_tile() -> QImage:
+    """64 x 64 px of fixed noise in 16-bit colour: 0 .. 256 per channel,
+    which is 0 .. 1 level of an 8-bit channel."""
+    if not _NOISE:
+        img = QImage(64, 64, QImage.Format_RGBA64_Premultiplied)
+        r = _rng(11)
+        for y in range(64):
+            for x in range(64):
+                img.setPixelColor(x, y, QColor.fromRgba64(
+                    int(r() * 257), int(r() * 257), int(r() * 257), 65535))
+        _NOISE.append(img)
+    return _NOISE[0]
+
+
+def _dither(img: QImage, alpha_only: bool = False) -> QImage:
+    """Turn a 16-bit layer into an 8-bit one with up to one level of fixed
+    noise added first (real dithering). QPainter does not dither, and the dark
+    sky, sea and glass ramps span only a few 8-bit levels, so they would band.
+    The noise is baked once per palette, so still states stay pixel-identical.
+
+    alpha_only: for a black overlay (the glass), dither its alpha instead.
+    """
+    q = QPainter(img)
+    q.setCompositionMode(QPainter.CompositionMode_Plus)
+    if alpha_only:
+        # noise in the alpha only; a +half level average bias in a black
+        # overlay's alpha is far below anything visible
+        q.fillRect(img.rect(), QBrush(_alpha_noise_tile()))
+    else:
+        q.fillRect(img.rect(), QBrush(_noise_tile()))                 # + 0 .. 1 level
+        q.setCompositionMode(QPainter.CompositionMode_Difference)
+        q.fillRect(img.rect(), QColor.fromRgba64(128, 128, 128, 65535))  # - half a level
+    q.end()
+    return img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+
+
+def _alpha_noise_tile() -> QImage:
+    """Like _noise_tile, but black with the noise in the alpha channel."""
+    if len(_NOISE) < 2:
+        _noise_tile()
+        img = QImage(64, 64, QImage.Format_RGBA64_Premultiplied)
+        r = _rng(13)
+        for y in range(64):
+            for x in range(64):
+                img.setPixelColor(x, y, QColor.fromRgba64(0, 0, 0, int(r() * 257)))
+        _NOISE.append(img)
+    return _NOISE[1]
+
+
+def _cached(key: tuple, half: float, k: float, build: Callable[[QPainter], None],
+            dither: str = "") -> tuple:
+    """Like _build_layer, but drawn only once per key and then reused."""
+    hit = _cache.get(key)
+    if hit is None:
+        if len(_cache) > 48:
+            _cache.clear()
+        hit = _cache[key] = _build_layer(half, k, build, dither)
+    return hit
+
+
+def _build_layer(half: float, k: float, build: Callable[[QPainter], None],
+                 dither: str = "") -> tuple:
+    """(image, half-extent in pt) of a square layer centred on the lens,
+    drawn at k device px per pt. The side is an even number of pixels so the
+    lens centre falls on a pixel corner and a settled blit is 1:1.
+    dither: "" (none), "colour" or "alpha" (see _dither)."""
+    n = 2 * math.ceil(half * k)
+    img = QImage(n, n, QImage.Format_RGBA64_Premultiplied if dither
+                 else QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    q = QPainter(img)
+    q.setRenderHint(QPainter.Antialiasing, True)
+    q.setPen(Qt.NoPen)
+    q.translate(n / 2, n / 2)
+    q.scale(k, k)
+    build(q)
+    q.end()
+    if dither:
+        img = _dither(img, alpha_only=dither == "alpha")
+    return img, n / 2 / k
+
+
+def _blit(p: QPainter, hit: tuple) -> None:
+    img, s = hit
+    p.drawImage(QRectF(-s, -s, 2 * s, 2 * s), img)
+
+
+def _device_scale(p: QPainter) -> float:
+    """Device pixels per pt for whatever p currently draws on."""
+    dev = p.device()
+    dpr = dev.devicePixelRatioF() if dev is not None else 1.0
+    t = p.worldTransform()
+    return dpr * sqrt(abs(t.m11() * t.m22() - t.m12() * t.m21()))
+
+
+def _cache_scale(A: Anim) -> float:
+    """The object scale cached layers are drawn at. Exact once the scale
+    spring has settled (so still frames are pixel-crisp), otherwise the
+    nearest 0.05 (so a moving spring does not rebuild the caches)."""
+    if abs(A.sc - A.sc_target) < 0.002 and abs(A.sc_v) < 0.01:
+        return round(A.sc, 3)
+    return round(A.sc * 20) / 20
+
+
+def render_scene(p: QPainter, pal: dict, A: Anim, markers=(),
+                 hover_id: Optional[str] = None) -> None:
+    """Draw the lens for one frame (see the note above this section)."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    p.setPen(Qt.NoPen)
+    k_dev = round(_device_scale(p), 3)
+    p.translate(CX, CY)
+    p.scale(A.sc, A.sc)
+    k_now = k_dev * A.sc                       # device px per lens pt, this frame
+    res = _cache_scale(A)
+    k_res = k_dev * res                        # ...for the cached layers
+    name = pal.get("name") or ""               # "" mid-crossfade: draw live
+    lamp_on, beam_a = lamp_and_beam(pal, A)
+    R = R_GLASS
+
+    # 1-2. shadow and bezel
+    b = pal["bezel"]
+    if b in (1.0, 0.55):
+        _blit(p, _cached(("bezel", k_dev, res, b), R_OUT + 7, k_res,
+                         lambda q: (_draw_shadow(q), _draw_bezel(q, b))))
+    else:                                      # resting fading in or out
+        _draw_shadow(p)
+        _draw_bezel(p, b)
+
+    # ---- the glass: everything luminous is clipped in here
+    p.save()
+    p.setClipPath(GLASS_PATH, Qt.IntersectClip)
+    # 3-5, 8. sky, horizon glow, stars, sea, hairline
+    if name:
+        _blit(p, _cached(("back", k_dev, res, name), R, k_res,
+                         lambda q: _draw_back(q, pal), dither="colour"))
+    else:
+        _draw_back(p, pal)
+    # 7. the beam when it points away from you: behind the tower, in the sky
+    if cos(A.phi) < 0:
+        p.save()
+        p.setClipRect(QRectF(-R, -R, 2 * R, R + HOR * R), Qt.IntersectClip)
+        _draw_beam(p, pal, A, beam_a, k_now)
+        p.restore()
+    # 9. ambient glints
+    _draw_glints(p, pal, A)
+    # 10. reflection of rock and tower, in strips that wobble on the sea clock
+    if name:
+        refl, s = _cached(("refl", k_dev, res, name), R, k_res,
+                          lambda q: _draw_reflection_strips(q, pal))
+    else:                                      # mid-fade the colour changes each frame
+        refl, s = _build_layer(R, k_now, lambda q: _draw_reflection_strips(q, pal))
+    kk = refl.width() / (2 * s)                # image px per pt
+    y, i = HOR * R, 0
+    while y < HOR * R + R * .5:
+        dx = _strip_offset(i, A.sea_t)
+        p.drawImage(QRectF(-s + dx, y, 2 * s, 1.2), refl,
+                    QRectF(0, (y + s) * kk, refl.width(), 1.2 * kk))
+        y += 1.8
+        i += 1
+    # 11. asking: the path of light on the water, straight down to 6 o'clock
+    path_e = 1 - (1 - A.path_p) ** 3
+    if pal["path_a"] * path_e > 0.01:
+        if name == "asking" and A.path_p >= 1:
+            _blit(p, _cached(("column", k_dev, res), R, k_res,
+                             lambda q: _paint_column_layer(q, pal, k_res)))
+        else:
+            _light_layer(p, k_now, lambda q: _paint_path_column(q, pal, path_e))
+        _draw_path_glints(p, pal, A, path_e)
+    # 12. rock and tower
+    if name:
+        _blit(p, _cached(("tower", k_dev, res, name), R, k_res,
+                         lambda q: _draw_tower(q, pal)))
+    else:
+        _draw_tower(p, pal)
+    # 13. lantern glass
+    _draw_lantern(p, pal, lamp_on)
+    # 14. fog
+    if pal["fog_a"] > 0.01:
+        _draw_fog(p, pal, A)
+    # 15. the beam when it points toward you: in front of the tower
+    if cos(A.phi) >= 0:
+        _draw_beam(p, pal, A, beam_a, k_now)
+    # 16. lamp glow
+    _draw_lamp(p, pal, A, lamp_on)
+    # 17. glass
+    _blit(p, _cached(("glass", k_dev, res), R, k_res, _draw_glass, dither="alpha"))
+    p.restore()
+
+    # 18. warm bezel at 6 o'clock (asking)
+    warm = pal["warm"] * path_e
+    if warm > 0.01:
+        _draw_warm_bezel(p, warm)
+    # 19. session markers
+    for m in markers:
+        _draw_marker(p, m, m.id == hover_id)
+    p.restore()
+
+
+def _paint_column_layer(q: QPainter, pal: dict, k: float) -> None:
+    """The settled path column, baked: drawn through its own light layer so
+    DestinationIn only cuts the column, then kept."""
+    _light_layer(q, k, lambda r: _paint_path_column(r, pal, 1.0))
+
+
+def path_dirty_rect(sc: float) -> QRect:
+    """Window rect (pt) that holds every path glint, for partial repaints
+    while asking is settled and only the shimmer moves."""
+    R = R_GLASS
+    top, _ = _path_geometry()
+    x0, x1 = CX - 31 * sc, CX + 31 * sc
+    y0, y1 = CY + (top - 1) * sc, CY + (R + 1) * sc
+    return QRect(math.floor(x0), math.floor(y0),
+                 math.ceil(x1 - x0) + 1, math.ceil(y1 - y0) + 1)
+
+
+# ---------------------------------------------------------------- hover label
+LABEL_H = 22.0
+LABEL_PAD = 10.0
+LABEL_GAP = 6.0
+LABEL_SLIDE = 4.0             # the label slides in by this much
+LABEL_MAX_CHARS = 24
+
+
+def middle_ellipsis(s: str, limit: int = LABEL_MAX_CHARS) -> str:
+    if len(s) <= limit:
+        return s
+    keep = limit - 1
+    return s[:(keep + 1) // 2] + "…" + s[len(s) - keep // 2:]
+
+
+def _label_fonts() -> tuple:
+    """(folder font, state-word font): the system UI font, 11 pt."""
+    base = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
+    if base.family() not in QFontDatabase.families():
+        base = QFont()
+        base.setFamilies([".AppleSystemUIFont", "Helvetica Neue", "Helvetica"])
+    bold, plain = QFont(base), QFont(base)
+    for f in (bold, plain):
+        f.setPixelSize(11)                  # 11 pt: Qt's logical pixels are points
+    bold.setWeight(QFont.Medium)
+    plain.setWeight(QFont.Normal)
+    return bold, plain
+
+
+def label_width(folder: str, word: str) -> float:
+    bold, plain = _label_fonts()
+    return (2 * LABEL_PAD + QFontMetricsF(bold).horizontalAdvance(folder)
+            + LABEL_GAP + QFontMetricsF(plain).horizontalAdvance(word))
+
+
+def render_label(p: QPainter, x0: float, y_mid: float, folder: str, word: str,
+                 alpha: float = 1.0) -> None:
+    """The hover label: a small black capsule with the folder name and the
+    session's state word. x0 is its left edge."""
+    if alpha < 0.01:
+        return
+    bold, plain = _label_fonts()
+    w1 = QFontMetricsF(bold).horizontalAdvance(folder)
+    width = label_width(folder, word)
+    rect = QRectF(x0, y_mid - LABEL_H / 2, width, LABEL_H)
+    capsule = QPainterPath()
+    capsule.addRoundedRect(rect, LABEL_H / 2, LABEL_H / 2)
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.TextAntialiasing, True)
+    p.setOpacity(_clamp(alpha))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(12, 12, 14))
+    p.drawPath(capsule)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(_col((0, 0, 0), .85), .75))           # outer dark hairline
+    p.drawPath(capsule)
+    p.save()
+    p.setClipPath(capsule)
+    p.setPen(QPen(_col((255, 255, 255), .10), 1.0))     # inner light hairline
+    p.drawPath(capsule)
+    p.restore()
+    text_rect = QRectF(x0 + LABEL_PAD, rect.top(), width, LABEL_H)
+    p.setFont(bold)
+    p.setPen(_col((255, 255, 255), .90))
+    p.drawText(text_rect.translated(0, .5), Qt.AlignLeft | Qt.AlignVCenter, folder)
+    p.setFont(plain)
+    p.setPen(_col((255, 255, 255), .45))
+    p.drawText(text_rect.translated(w1 + LABEL_GAP, .5), Qt.AlignLeft | Qt.AlignVCenter, word)
+    p.restore()
+
+
+def label_anchor(m: Marker, sc: float) -> tuple:
+    """(gap x, y) in window pt for a marker's label: y is the marker's height;
+    the label's near edge sits this far left of the centre (mirror for the
+    right side) so it never covers the object or a neighbouring marker."""
+    my = sin(m.ang) * R_MARK * sc
+    nearest = max(0.0, abs(my) - LABEL_H / 2)
+    half = sqrt(max(0.0, (R_OUT * sc) ** 2 - nearest * nearest))
+    return half + 8, CY + my
+
+
+class HoverLabel(QWidget):
+    """The label is its own small tool window, so it never sits on the lens
+    and never takes a click."""
+
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.folder, self.word, self.alpha, self.x0 = "", "", 0.0, 0.0
+
+    def place(self, folder: str, word: str, edge_x: float, y: float, mirror: bool,
+              alpha: float) -> None:
+        """edge_x, y: global pt of the label's near edge and vertical middle."""
+        self.folder, self.word, self.alpha = folder, word, alpha
+        width = label_width(folder, word)
+        slide = (1 - alpha) * LABEL_SLIDE       # slides in from nearer the lens
+        win_w, win_h = math.ceil(width + LABEL_SLIDE + 2), math.ceil(LABEL_H + 2)
+        if mirror:                              # label to the right of the lens
+            left = edge_x - LABEL_SLIDE - 1
+            self.x0 = 1 + LABEL_SLIDE - slide
+        else:
+            left = edge_x - width - 1
+            self.x0 = 1 + slide
+        if self.size().width() != win_w or self.size().height() != win_h:
+            self.setFixedSize(win_w, win_h)
+        self.move(round(left), round(y - win_h / 2))
+        if not self.isVisible():
+            self.show()
+            _float_above_all(self)
+        self.update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        render_label(p, self.x0, self.height() / 2, self.folder, self.word, self.alpha)
+        p.end()
 
 
 # --------------------------------------------------------------------- widget
@@ -1177,123 +1946,243 @@ def _warn_no_pyobjc() -> None:
                     "Fix: pip install -r requirements.txt")
 
 
+def _float_above_all(widget: QWidget) -> None:
+    """macOS: float above full-screen apps, on every Space. Resolve the
+    widget's own NSWindow via winId (nsapp.windows() can miss Tool windows),
+    then the pair that matters: HidesOnDeactivate/CanHide = False, orderFront."""
+    if sys.platform != "darwin" or QGuiApplication.platformName() != "cocoa":
+        return                              # e.g. offscreen: winId is not an NSView
+    try:
+        import objc
+        from AppKit import (
+            NSApplication,
+            NSWindowCollectionBehaviorCanJoinAllSpaces,
+            NSWindowCollectionBehaviorFullScreenAuxiliary,
+            NSWindowCollectionBehaviorIgnoresCycle,
+        )
+    except ImportError:
+        _warn_no_pyobjc()
+        return
+    try:
+        NSApplication.sharedApplication().setActivationPolicy_(1)
+        view = objc.objc_object(c_void_p=int(widget.winId()))
+        nswindow = view.window()
+        if nswindow is None:
+            return
+        nswindow.setCollectionBehavior_(
+            NSWindowCollectionBehaviorCanJoinAllSpaces
+            | NSWindowCollectionBehaviorFullScreenAuxiliary
+            | NSWindowCollectionBehaviorIgnoresCycle)
+        nswindow.setLevel_(1000)            # NSScreenSaverWindowLevel
+        nswindow.setHidesOnDeactivate_(False)
+        nswindow.setCanHide_(False)
+        nswindow.orderFrontRegardless()
+    except Exception:
+        pass
+
+
+CLICK_SLOP = 4.0              # pt of movement before a press becomes a drag
+HOVER_DWELL_S = 0.2
+
+
+def overall_state(fleet: list) -> str:
+    """The highest-priority state among present sessions; resting if none."""
+    if not fleet:
+        return "resting"
+    return max((r["effective_state"] for r in fleet), key=lambda s: _PRIORITY.get(s, 0))
+
+
+class Lens:
+    """What the lens shows and how it moves, with no window attached.
+
+    The widget feeds it detection polls (poll) and frames (tick). Tools and
+    tests drive it the same way with a made-up clock, so the asking entrance,
+    the arming delay and the bell rules can be checked without a screen.
+    """
+
+    def __init__(self, state: str = "resting", fleet: list = ()):
+        self.fleet = list(fleet)              # present sessions (live mode)
+        if state == "asking":
+            state = "idle"                    # asking always arms and enters
+        self.shown = state                    # what the lens shows (asking only once armed)
+        self.pal = dict(PALETTES[state])
+        self._from_pal = self.pal
+        self.fade_secs = CROSSFADE_S          # seconds into the current crossfade
+        self.A = Anim()
+        self.A.sc = self.A.sc_target = PALETTES[state]["scale"]
+        self.row = MarkerRow()
+        self.arm_since: Optional[float] = None   # first poll that read asking
+        self.last_ask_end = -1e9
+        self.last_bell = -1e9
+        self.play: Callable[[str], None] = lambda name: None
+        self.on_state_change: Optional[Callable[[str], None]] = None
+        self._sync_markers(snap=True)
+
+    def poll(self, want: str, fleet: list, now: float, arm: bool = True) -> bool:
+        """One detection poll. `want` is the overall state the data says;
+        arm=False (tour, forced) shows asking at once. Returns True if
+        anything visible changed."""
+        self.fleet = list(fleet)
+        changed = False
+        if want == "asking" and self.shown != "asking":
+            # Asking shows only once three polls in a row (1.0 s) read it, so a
+            # prompt that resolves itself or is answered at once plays nothing.
+            if self.arm_since is None:
+                self.arm_since = now
+            if not arm or now - self.arm_since >= ARM_S - 0.05:
+                self.commit("asking", now)
+                changed = True
+        else:
+            self.arm_since = None
+            if want != self.shown:
+                self.commit(want, now)
+                changed = True
+        return self._sync_markers() or changed
+
+    def _sync_markers(self, snap: bool = False) -> bool:
+        win = winning_asking(self.fleet)
+        before = [(k, m.state, m.live) for k, m in self.row.marks.items()]
+        self.row.sync(marker_sessions(self.fleet), self.shown == "asking",
+                      win["_key"] if win else None, snap=snap)
+        return before != [(k, m.state, m.live) for k, m in self.row.marks.items()]
+
+    def commit(self, state: str, now: float) -> None:
+        """Change what the lens shows: start the crossfade, and for asking
+        decide between a full entrance and a quiet one."""
+        if self.shown == "asking":
+            self.last_ask_end = now
+        if state == "asking":
+            self.A.quiet = now - self.last_ask_end < REASK_QUIET_S
+            if not self.A.quiet:
+                self.A.sc_v += 0.9                # the object leans toward you once
+        self._from_pal = self.pal                 # fade from wherever the blend is
+        self.fade_secs = 0.0
+        self.shown = state
+        self.arm_since = None
+        if state == "done":
+            self.play("chime")
+        if self.on_state_change:
+            self.on_state_change(state)
+        self._sync_markers()
+
+    def tick(self, dt: float, now: float, pointer_near: bool = False) -> None:
+        """Advance one frame of dt seconds; now is the wall clock (for the bell)."""
+        self.fade_secs += dt
+        self.pal = fade_palette(self._from_pal, self.shown, self.fade_secs)
+        step_anim(self.A, self.shown, self.pal, dt, lambda: self._bell(now))
+        self.row.frozen = pointer_near
+        self.row.step(dt)
+
+    def _bell(self, now: float) -> None:
+        """The beam has just faced you in a full entrance: one bell, unless one
+        rang in the last minute."""
+        if now - self.last_bell >= BELL_GAP_S:
+            self.last_bell = now
+            self.play("bell")
+
+    def frame_rate(self, busy: bool = False) -> int:
+        return frame_rate(self.shown, self.fade_secs, self.A, busy or self.row.busy())
+
+    def click_session(self, kind: Optional[str], key: Optional[str]) -> Optional[dict]:
+        """The session record a click focuses, or None (do nothing)."""
+        if kind == "marker":
+            m = self.row.marks.get(key)
+            return m.rec if m else None
+        if kind == "lens":
+            return lens_click_session(self.shown, self.fleet)
+        return None
+
+
 class Beacon(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-                            | Qt.Tool)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(W, H)
+        self.setFixedSize(WIN, WIN)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+        # Clicks outside this circle fall through to whatever is underneath.
+        self.setMask(QRegion(QRect(math.floor(CX - MASK_R), math.floor(CY - MASK_R),
+                                   math.ceil(2 * MASK_R) + 1, math.ceil(2 * MASK_R) + 1),
+                             QRegion.Ellipse))
 
-        self._t0 = time.time()
-        self._last_frame = self._t0
-        self.A = Anim()
         self.sounds = ensure_sounds()
-        self.prefs = load_prefs()
-        self.sound_mode = self.prefs.get("sound", "all")
+        self.prefs, changed = migrate_prefs(load_prefs())
+        self.sound_mode = self.prefs.get("sound", DEFAULT_SOUND)
         if self.sound_mode not in SOUND_MODES:
-            self.sound_mode = "all"
-        self._fleet: list = []           # live session records (live mode only)
-        self._boats: dict = {}           # session key -> animated boat
+            self.sound_mode = DEFAULT_SOUND
+        if changed:
+            save_prefs(self.prefs)
 
-        self._live = detect_state()
-        self._shown = self._live
+        fleet = live_sessions()
+        self.lens = Lens(overall_state(fleet), fleet)
+        self.lens.play = self._play
+        self.A = self.lens.A                      # shorthand: the animation state
+
         self._forced: Optional[str] = None
         self._tour = False
         self._tour_i = 0
         self._tour_next = 0.0
-        self._pal_src = dict(PALETTES[self._shown])
-        self._pal_dst = PALETTES[self._shown]
-        self._fade_t0 = -9.0
-        self._next_poll = 0.0
 
-        self._press_pos = None
-        self._press_global = None
+        self._press = None           # (local pos, global pos, kind, key) at mouse-down
         self._dragging = False
+        self._pointer_near = False
+        self._hover_pending: Optional[str] = None
+        self._hover_wait = 0.0
+        self._hover_id: Optional[str] = None
+        self._hover_a = 0.0
+        self._hover_v = 0.0
+        self.label = HoverLabel()
 
         self._restore_position()
 
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self.update)
-        self._timer.start(FRAME_MS)
+        self._timer = QTimer(self)                # frames; stopped when nothing moves
+        self._timer.setTimerType(Qt.PreciseTimer)
+        self._timer.timeout.connect(self._tick)
+        self._last_tick = time.monotonic()
+        self._poll_timer = QTimer(self)           # detection, independent of drawing
+        self._poll_timer.timeout.connect(self._poll)
+        self._poll_timer.start(int(POLL_S * 1000))
         self._level_timer = QTimer(self)
-        self._level_timer.timeout.connect(self._apply_macos_level)
+        self._level_timer.timeout.connect(lambda: _float_above_all(self))
         self._level_timer.start(500)
-        self._apply_macos_level()
+        _float_above_all(self)
+        self._kick()
 
-    # ----- macOS: float above fullscreen, every Space. Resolve OUR NSWindow
-    # via winId (nsapp.windows() can miss Tool windows), then the killer pair
-    # HidesOnDeactivate/CanHide=False + orderFront.
-    def _apply_macos_level(self):
-        if sys.platform != "darwin":
-            return
-        try:
-            import objc
-            from ctypes import c_void_p
-            from AppKit import (
-                NSApplication,
-                NSWindowCollectionBehaviorCanJoinAllSpaces,
-                NSWindowCollectionBehaviorFullScreenAuxiliary,
-                NSWindowCollectionBehaviorIgnoresCycle,
-            )
-        except ImportError:
-            _warn_no_pyobjc()
-            return
-        try:
-            NSApplication.sharedApplication().setActivationPolicy_(1)
-            view = objc.objc_object(c_void_p=int(self.winId()))
-            nswindow = view.window()
-            if nswindow is None:
-                return
-            nswindow.setCollectionBehavior_(
-                NSWindowCollectionBehaviorCanJoinAllSpaces
-                | NSWindowCollectionBehaviorFullScreenAuxiliary
-                | NSWindowCollectionBehaviorIgnoresCycle)
-            nswindow.setLevel_(1000)            # NSScreenSaverWindowLevel
-            nswindow.setHidesOnDeactivate_(False)
-            nswindow.setCanHide_(False)
-            nswindow.orderFrontRegardless()
-        except Exception:
-            pass
+    # ----- position
+    def _default_position(self, screen=None):
+        scr = screen or QApplication.primaryScreen()
+        if scr is None:
+            return 0, 0
+        g = scr.availableGeometry()
+        return g.x() + g.width() - 2 - WIN, g.y() + g.height() - 2 - WIN
 
-    # ----- position persistence
     def _restore_position(self):
+        x, y = self._default_position()
         try:
             d = json.loads(WINDOW_JSON.read_text())
-            self.move(int(d["x"]), int(d["y"]))
-            return
-        except Exception:
+            x, y = int(d["x"]), int(d["y"])
+            if d.get("v", 1) < 2:
+                # saved by the old 264 x 292 globe: keep its centre in place
+                x, y = x + 132 - int(CX), y + 142 - int(CY)
+        except (OSError, ValueError, KeyError, TypeError):
             pass
-        scr = QApplication.primaryScreen()
-        if scr:
+        scr = QGuiApplication.screenAt(QRect(x, y, WIN, WIN).center())
+        if scr is None:                       # that screen is gone
+            x, y = self._default_position()
+        else:                                 # keep the whole object visible
             g = scr.availableGeometry()
-            self.move(g.right() - W - 36, g.bottom() - H - 30)
+            m = int(CX - R_OUT)
+            x = max(g.left() - m, min(x, g.right() + 1 - WIN + m))
+            y = max(g.top() - m, min(y, g.bottom() + 1 - WIN + m))
+        self.move(x, y)
 
     def _save_position(self):
         try:
             HOME.mkdir(parents=True, exist_ok=True)
-            WINDOW_JSON.write_text(json.dumps(
-                {"x": self.x(), "y": self.y()}))
+            WINDOW_JSON.write_text(json.dumps({"x": self.x(), "y": self.y(), "v": 2}))
         except OSError:
             pass
-
-    # ----- state plumbing
-    def _display_state(self, now: float) -> str:
-        if self._tour:
-            if now >= self._tour_next:
-                self._tour_i = (self._tour_i + 1) % len(STATES)
-                self._tour_next = now + 6.0
-            return STATES[self._tour_i]
-        if self._forced:
-            return self._forced
-        if now >= self._next_poll:
-            self._fleet = live_sessions(now)
-            self._live = (max((r["effective_state"] for r in self._fleet),
-                              key=lambda s: _PRIORITY.get(s, 0))
-                          if self._fleet else "resting")
-            self._next_poll = now + 0.5
-        return self._live
 
     # ----- modes (keys and the tray menu both go through these)
     def mode(self) -> str:
@@ -1301,17 +2190,17 @@ class Beacon(QWidget):
         return "tour" if self._tour else (self._forced or "live")
 
     def set_live(self):
-        self._forced = None
-        self._tour = False
+        self._forced, self._tour = None, False
+        self._poll()
 
     def set_tour(self, on: bool = True):
-        self._tour = on
-        self._forced = None
-        self._tour_next = 0.0
+        self._tour, self._forced = on, None
+        self._tour_i, self._tour_next = 0, 0.0
+        self._poll()
 
     def force(self, state: str):
-        self._forced = state
-        self._tour = False
+        self._forced, self._tour = state, False
+        self._poll()
 
     def set_sound_mode(self, mode: str):
         self.sound_mode = mode
@@ -1322,75 +2211,147 @@ class Beacon(QWidget):
         if sound_allowed(self.sound_mode, name):
             play(self.sounds, name)
 
-    def _begin_fade(self, new_state: str, now: float):
-        # Snapshot the CURRENT blend as the fade source → re-targeting
-        # mid-fade is seamless.
-        self._pal_src = self._current_pal(now)
-        self._pal_dst = PALETTES[new_state]
-        self._fade_t0 = now
-        self._play(new_state)
+    # ----- detection -> what the lens shows
+    def _poll(self):
+        now = time.time()
+        if self._tour:                            # tour and forced show no markers
+            if now >= self._tour_next:
+                self._tour_i = (self._tour_i + 1) % len(STATES) if self._tour_next else 0
+                self._tour_next = now + 6.0
+            want, fleet = STATES[self._tour_i], []
+        elif self._forced:
+            want, fleet = self._forced, []
+        else:
+            fleet = live_sessions(now)
+            want = overall_state(fleet)
+        live = not (self._tour or self._forced)
+        if self.lens.poll(want, fleet, now, arm=live):
+            self._kick()
 
-    def _current_pal(self, now: float) -> dict:
-        f = (now - self._fade_t0) / 1.4
-        if f >= 1.0:
-            return dict(self._pal_dst)
-        f = max(0.0, min(1.0, f))
-        f = f * f * (3 - 2 * f)
-        return blend_pal(self._pal_src, self._pal_dst, f)
+    # ----- frames
+    def _kick(self):
+        """Make sure frames are running (something changed)."""
+        if not self._timer.isActive():
+            self._last_tick = time.monotonic() - 1 / 60
+            self._timer.start(16)
 
-    # ----- interactions
+    def _tick(self):
+        now = time.monotonic()
+        dt = min(MAX_DT, max(0.0, now - self._last_tick))
+        self._last_tick = now
+        self.lens.tick(dt, time.time(), self._pointer_near)
+        label_busy = self._step_hover(dt)
+        fps = self.lens.frame_rate(label_busy)
+        if fps == 30 and self.lens.shown == "asking":
+            self.update(path_dirty_rect(self.A.sc))   # only the shimmer moves
+        else:
+            self.update()
+        if fps == 0:
+            self._timer.stop()                # idle and resting cost nothing
+        else:
+            interval = 16 if fps == 60 else 33
+            if self._timer.interval() != interval:
+                self._timer.setInterval(interval)
+
+    def _step_hover(self, dt: float) -> bool:
+        """Hover label: shows after a 200 ms dwell on a marker, springs in and
+        out. Returns True while it is still moving."""
+        if self._hover_pending:
+            self._hover_wait += dt
+            if self._hover_wait > HOVER_DWELL_S and self._hover_id != self._hover_pending:
+                self._hover_id, self._hover_a, self._hover_v = self._hover_pending, 0.0, 0.0
+        target = 1.0 if self._hover_pending and self._hover_id == self._hover_pending else 0.0
+        t = 0.0
+        while t < dt - 1e-9:
+            h = min(SUBSTEP, dt - t)
+            self._hover_a, self._hover_v = spring_step(self._hover_a, self._hover_v,
+                                                       target, 300, 0.85, h)
+            t += h
+        if not target and self._hover_a < 0.02:
+            self._hover_id = None
+        self._place_label()
+        waiting = self._hover_pending is not None and self._hover_id != self._hover_pending
+        return waiting or abs(self._hover_a - target) > 0.002 or abs(self._hover_v) > 0.01
+
+    def _place_label(self):
+        m = self.lens.row.marks.get(self._hover_id) if self._hover_id else None
+        if m is None or self._hover_a < 0.01 or self._dragging:
+            if self.label.isVisible():
+                self.label.hide()
+            return
+        gap, y = label_anchor(m, self.A.sc)
+        origin = self.mapToGlobal(QPointF(0, 0))
+        scr = self.screen().availableGeometry() if self.screen() else None
+        mirror = scr is not None and origin.x() + CX < scr.center().x()   # left half
+        edge_x = origin.x() + CX + (gap if mirror else -gap)
+        self.label.place(m.folder, STATE_WORD.get(m.state, m.state),
+                         edge_x, origin.y() + y, mirror, _clamp(self._hover_a))
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        hover = self._hover_id if self._hover_a > 0.01 else None
+        render_scene(p, self.lens.pal, self.A, self.lens.row.visible(), hover)
+        p.end()
+
+    # ----- pointer
+    def _set_pointer(self, pos: Optional[QPointF]):
+        near = pos is not None and math.hypot(pos.x() - CX, pos.y() - CY) <= NEAR_R
+        key = (hit_marker(pos.x(), pos.y(), self.lens.row.visible(), self.A.sc)
+               if pos is not None else None)
+        if near != self._pointer_near or key != self._hover_pending:
+            self._pointer_near = near
+            if key != self._hover_pending:
+                self._hover_pending, self._hover_wait = key, 0.0
+            self._kick()
+
     def mousePressEvent(self, ev):
-        if ev.button() == Qt.LeftButton:
-            self._press_pos = ev.position().toPoint()
-            self._press_global = ev.globalPosition().toPoint()
-            self._dragging = False
+        if ev.button() != Qt.LeftButton:
+            return
+        pos = ev.position()
+        kind, key = press_target(pos.x(), pos.y(), self.lens.row.visible(), self.A.sc)
+        self._press = (pos, ev.globalPosition(), kind, key)   # the target is decided now
+        self._dragging = False
+        if kind is not None:
+            self.A.pressed = True                 # a small physical "press"
+            self._kick()
 
     def mouseMoveEvent(self, ev):
-        if self._press_pos is None:
+        if self._press is None:
+            self._set_pointer(ev.position())
             return
-        delta = ev.globalPosition().toPoint() - self._press_global
-        if not self._dragging and delta.manhattanLength() > 4:
+        start_local, start_global = self._press[0], self._press[1]
+        delta = ev.globalPosition() - start_global
+        if not self._dragging and math.hypot(delta.x(), delta.y()) >= CLICK_SLOP:
             self._dragging = True
+            self.A.pressed = False
+            self._kick()
         if self._dragging:
-            self.move(ev.globalPosition().toPoint() - self._press_pos)
+            self.move((ev.globalPosition() - start_local).toPoint())
+            self._place_label()
 
     def mouseReleaseEvent(self, ev):
-        if self._press_pos is None:
+        if self._press is None or ev.button() != Qt.LeftButton:
             return
+        _, _, kind, key = self._press
+        self._press = None
+        self.A.pressed = False
+        self._kick()
         if self._dragging:
+            self._dragging = False
             self._save_position()
-            self.A.wobble_t0 = time.time() - self._t0
-            self.A.wobble_amp = 2.2
-        else:
-            self._knock(ev.position())
-        self._press_pos = None
-        self._dragging = False
+            return
+        rec = self.lens.click_session(kind, key)
+        if rec:                                   # otherwise: nothing at all
+            threading.Thread(target=focus_session, args=(rec,), daemon=True).start()
 
-    def _knock(self, pos=None):
-        now = time.time()
-        self.A.wobble_t0 = now - self._t0
-        self.A.wobble_amp = 4.0
-        for g in self.A.gulls:               # gulls scatter
-            g["sp"] *= 3.0
-        self._play("knock")
-        # A click on a boat jumps to that session; anywhere else jumps to the
-        # session driving the current state — the asking one is exactly the
-        # terminal that needs you.
-        rec = None
-        if pos is not None:
-            hit = next((key for key, b in self._boats.items()
-                        if b["a"] > 0.5 and boat_rect(b).contains(pos)), None)
-            rec = next((r for r in self._fleet if r["_key"] == hit), None)
-        if rec is None:
-            rec = winning_session()
-        if rec:
-            threading.Thread(target=focus_session, args=(rec,),
-                             daemon=True).start()
+    def leaveEvent(self, ev):
+        self._set_pointer(None)
 
     def keyPressEvent(self, ev):
         k = ev.key()
         if k == Qt.Key_Escape:
             self.hide()
+            self.label.hide()
         elif Qt.Key_1 <= k <= Qt.Key_6:
             self.force(STATES[k - Qt.Key_1])
         elif k == Qt.Key_0:
@@ -1398,58 +2359,53 @@ class Beacon(QWidget):
         elif k == Qt.Key_T:
             self.set_tour(not self._tour)
 
-    # ----- paint
-    def paintEvent(self, ev):
-        now = time.time()
-        t = now - self._t0
-        state = self._display_state(now)
-        if state != self._shown:
-            self._begin_fade(state, now)
-            self._shown = state
-        pal = self._current_pal(now)
-        dt = max(0.0, min(0.06, now - self._last_frame))
-        self._last_frame = now
-        update_anim(self.A, state, t, dt, pal)
-        live = not (self._tour or self._forced)
-        step_fleet(self._boats, fleet_targets(self._fleet) if live else {}, dt)
-
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-
-        # Snow-globe knock wobble — rotate the whole object a touch.
-        wdt = t - self.A.wobble_t0
-        if 0.0 <= wdt <= 1.4 and self.A.wobble_amp > 0:
-            ang = self.A.wobble_amp * exp(-wdt * 3.4) * sin(wdt * 13.0)
-            pivot_y = GCY + GR + 18
-            p.translate(GCX, pivot_y)
-            p.rotate(ang)
-            p.translate(-GCX, -pivot_y)
-
-        caption = ""
-        if self._tour:
-            caption = f"TOUR · {state.upper()}"
-        elif self._forced:
-            caption = f"FORCED · {state.upper()}"
-        render_scene(p, state, t, self.A, pal, caption, self._boats)
-        p.end()
-
 
 # ----------------------------------------------------------------------- tray
-def _tray_icon() -> QIcon:
-    pm = QPixmap(22, 22)
+def render_tray_icon(p: QPainter, state: str) -> None:
+    """The 16 pt monochrome menu-bar icon for a state, in black on clear."""
+    p.setRenderHint(QPainter.Antialiasing, True)
+    ink = QColor(0, 0, 0)
+    ring = QPen(ink, 1.2)
+    p.setBrush(Qt.NoBrush)
+    if state == "asking":                     # filled disc, knocked-out centre
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        p.drawEllipse(QPointF(8, 8), 6, 6)
+        p.setCompositionMode(QPainter.CompositionMode_Clear)
+        p.drawEllipse(QPointF(8, 8), 2, 2)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        return
+    if state == "resting":
+        ring.setColor(QColor(0, 0, 0, 128))
+    if state == "confused":
+        ring.setDashPattern([2 / 1.2, 1.6 / 1.2])
+    p.setPen(ring)
+    p.drawEllipse(QPointF(8, 8), 5.5, 5.5)
+    p.setPen(Qt.NoPen)
+    p.setBrush(ink)
+    if state == "idle":
+        p.drawEllipse(QPointF(8, 8), 1.4, 1.4)
+    elif state == "working":
+        p.drawPolygon(QPolygonF([QPointF(8, 8), QPointF(12.6, 6.2), QPointF(12.6, 9.8)]))
+    elif state == "done":
+        tick = QPainterPath(QPointF(5.6, 8.2))
+        tick.lineTo(7.3, 9.8)
+        tick.lineTo(10.6, 6.4)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(ink, 1.3))
+        p.drawPath(tick)
+
+
+def tray_icon(state: str) -> QIcon:
+    pm = QPixmap(32, 32)
+    pm.setDevicePixelRatio(2)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QBrush(QColor(235, 235, 230)))
-    p.drawPolygon(QPolygonF([QPointF(8, 19), QPointF(14, 19),
-                             QPointF(12.6, 7), QPointF(9.4, 7)]))
-    p.setBrush(QBrush(QColor(255, 196, 90)))
-    p.drawEllipse(QPointF(11, 5), 2.6, 2.6)
-    p.setBrush(QBrush(QColor(200, 80, 70)))
-    p.drawRect(QRectF(8.8, 12, 4.4, 2.6))
+    render_tray_icon(p, state)
     p.end()
-    return QIcon(pm)
+    icon = QIcon(pm)
+    icon.setIsMask(True)                      # a template icon: follows the menu bar
+    return icon
 
 
 def main():
@@ -1458,7 +2414,8 @@ def main():
     w = Beacon()
     w.show()
 
-    tray = QSystemTrayIcon(_tray_icon())
+    tray = QSystemTrayIcon(tray_icon(w.lens.shown))
+    w.lens.on_state_change = lambda st: tray.setIcon(tray_icon(st))
     menu = QMenu()
     keep = []                                 # QActions must outlive main()
 
@@ -1472,12 +2429,17 @@ def main():
         keep.append(a)
         return a
 
-    action("Show / Hide", lambda: w.setVisible(not w.isVisible()))
+    def show_hide():
+        w.setVisible(not w.isVisible())
+        if not w.isVisible():
+            w.label.hide()
+
+    action("Show / Hide", show_hide)
     menu.addSeparator()
     modes = QActionGroup(menu)                # Live / Tour / Force: exactly one
     mode_actions = {
         "live": action("Live (follow Claude Code)", w.set_live, group=modes, checkable=True),
-        "tour": action("Tour mode (auto-cycle states)", lambda: w.set_tour(True),
+        "tour": action("Tour (cycle the six states, 6 s each)", lambda: w.set_tour(True),
                        group=modes, checkable=True),
     }
     force_menu = menu.addMenu("Force state")
@@ -1500,7 +2462,7 @@ def main():
     sync_checks()
 
     tray.setContextMenu(menu)
-    tray.setToolTip("Beacon — a tiny lighthouse for your AI")
+    tray.setToolTip("Beacon — when Claude needs you, the beacon turns to you")
     tray._refs = (menu, modes, sounds, keep)  # keep from GC
     tray.show()
 
