@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -29,26 +30,56 @@ hook = _load("beacon_hook")
 installer = _load("install")
 
 
+def _iso(t: float) -> str:
+    """Epoch seconds -> the timestamp format Claude Code uses in transcripts."""
+    return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _msg(kind, age, text="hi"):
+    """One transcript line: a user/assistant message `age` seconds ago."""
+    return {"type": kind, "timestamp": _iso(time.time() - age),
+            "message": {"role": kind, "content": [{"type": "text", "text": text}]}}
+
+
+INTERRUPT = "[Request interrupted by user]"
+
+
 @pytest.fixture
 def sessions(tmp_path, monkeypatch):
+    """write(name, state, ...) creates a session file in a temporary folder.
+
+    age            seconds since the hook wrote the file ("ts")
+    transcript     list of transcript lines (dicts), or None for no transcript
+    transcript_age mtime of the transcript, seconds ago (default: 0)
+    extra          more fields, e.g. {"event": "PreToolUse"}
+    """
     d = tmp_path / "sessions"
     d.mkdir()
     monkeypatch.setattr(B, "SESSIONS_DIR", d)
+    monkeypatch.setattr(B, "_record_cache", {})
+    monkeypatch.setattr(B, "_tail_cache", {})
 
-    def write(name, state, age=0.0, transcript_age=None):
-        rec = {"state": state, "ts": time.time() - age, "session": name}
-        if transcript_age is not None:
+    def write(name, state, age=0.0, transcript=None, transcript_age=0.0, **extra):
+        rec = {"state": state, "ts": time.time() - age, "session": name, **extra}
+        if transcript is not None:
             tr = tmp_path / f"{name}.jsonl"
-            tr.write_text("{}")
+            tr.write_text("".join(json.dumps(line) + "\n" for line in transcript))
             m = time.time() - transcript_age
             os.utime(tr, (m, m))
             rec["transcript"] = str(tr)
-        (d / f"{name}.json").write_text(json.dumps(rec))
+        tmp = d / f".{name}.tmp"                 # atomic, like the real hook
+        tmp.write_text(json.dumps(rec))
+        os.replace(tmp, d / f"{name}.json")
     return write
 
 
 # ---------------------------------------------------------------- detection
 def test_no_sessions_is_resting(sessions):
+    assert B.detect_state() == "resting"
+
+
+def test_missing_folder_is_resting(tmp_path, monkeypatch):
+    monkeypatch.setattr(B, "SESSIONS_DIR", tmp_path / "nope")
     assert B.detect_state() == "resting"
 
 
@@ -59,25 +90,217 @@ def test_priority_asking_beats_working(sessions):
     assert B.winning_session()["_key"] == "b"
 
 
-def test_asking_auto_resolved_when_transcript_moves_on(sessions):
-    # transcript written 5s AFTER the asking event -> permission auto-resolved
-    sessions("a", "asking", age=10, transcript_age=5)
-    assert B.detect_state() == "working"
-
-
-def test_done_is_brief_then_idle_then_gone(sessions):
-    sessions("a", "done", age=1)
-    assert B.detect_state() == "done"
-    sessions("a", "done", age=B.EVENT_STALE_SEC + 1)
+# --- resting means "no live session"; an open, quiet session is idle
+def test_open_quiet_session_stays_idle_not_resting(sessions):
+    sessions("a", "idle", age=20 * 60, event="SessionStart")
     assert B.detect_state() == "idle"
-    sessions("a", "done", age=B.IDLE_STALE_SEC + 1)
+
+
+def test_crashed_session_goes_to_resting_after_the_stale_timeout(sessions):
+    sessions("a", "idle", age=B.SESSION_STALE_SEC + 1, event="Stop")
     assert B.detect_state() == "resting"
 
 
+def test_older_script_files_get_the_shorter_timeout(sessions):
+    # no "event" field: written by an older script that never deletes its file
+    sessions("a", "idle", age=B.LEGACY_STALE_SEC - 60)
+    assert B.detect_state() == "idle"
+    sessions("a", "idle", age=B.LEGACY_STALE_SEC + 1)
+    assert B.detect_state() == "resting"
+
+
+def test_session_start_and_end_through_the_real_hook(sessions):
+    hook.handle({"session_id": "s1", "hook_event_name": "SessionStart",
+                 "cwd": "/w/shop"}, B.SESSIONS_DIR)
+    assert B.detect_state() == "idle"
+    assert B.live_sessions()[0]["project"] == "shop"
+    hook.handle({"session_id": "s1", "hook_event_name": "SessionEnd"}, B.SESSIONS_DIR)
+    assert B.detect_state() == "resting"
+
+
+def test_done_is_brief_then_idle_then_gone(sessions):
+    sessions("a", "done", age=1, event="Stop")
+    assert B.detect_state() == "done"
+    sessions("a", "done", age=B.EVENT_STALE_SEC + 1, event="Stop")
+    assert B.detect_state() == "idle"
+    sessions("a", "done", age=B.SESSION_STALE_SEC + 1, event="Stop")
+    assert B.detect_state() == "resting"
+
+
+def test_confused_is_brief_then_idle(sessions):
+    sessions("a", "confused", age=1, event="StopFailure")
+    assert B.detect_state() == "confused"
+    sessions("a", "confused", age=B.EVENT_STALE_SEC + 1, event="StopFailure")
+    assert B.detect_state() == "idle"
+
+
+# --- an interrupted run (Esc, so no Stop event) drops to idle promptly
+def test_interrupt_after_the_event_is_idle_at_once(sessions):
+    sessions("a", "working", age=10, event="PostToolUse",
+             transcript=[_msg("assistant", 12), _msg("user", 3, INTERRUPT)])
+    assert B.detect_state() == "idle"
+
+
+def test_interrupt_during_a_tool_is_idle(sessions):
+    sessions("a", "working", age=10, event="PreToolUse",
+             transcript=[_msg("user", 3, "[Request interrupted by user for tool use]")])
+    assert B.detect_state() == "idle"
+
+
+def test_old_interrupt_before_a_new_prompt_is_ignored(sessions):
+    # the hook fired for a new prompt after the interrupt was logged
+    sessions("a", "working", age=1, event="UserPromptSubmit",
+             transcript=[_msg("user", 30, INTERRUPT)], transcript_age=30)
+    assert B.detect_state() == "working"
+
+
+def test_interrupt_text_inside_a_tool_result_does_not_count(sessions):
+    tool_result = {"type": "user", "timestamp": _iso(time.time() - 2),
+                   "message": {"role": "user", "content": [
+                       {"type": "tool_result", "content": INTERRUPT}]}}
+    sessions("a", "working", age=10, event="PreToolUse", transcript=[tool_result])
+    assert B.detect_state() == "working"
+
+
+def test_working_goes_idle_when_everything_is_quiet(sessions):
+    quiet = B.WORKING_QUIET_SEC + 5
+    sessions("a", "working", age=quiet, event="PostToolUse",
+             transcript=[_msg("assistant", quiet)], transcript_age=quiet)
+    assert B.detect_state() == "idle"
+
+
+def test_working_older_script_without_transcript_goes_idle_when_quiet(sessions):
+    sessions("a", "working", age=B.WORKING_QUIET_SEC + 5)
+    assert B.detect_state() == "idle"
+
+
+def test_bookkeeping_lines_do_not_keep_a_run_working(sessions):
+    quiet = B.WORKING_QUIET_SEC + 5
+    sessions("a", "working", age=quiet, event="PostToolUse",
+             transcript=[_msg("assistant", quiet), {"type": "mode", "mode": "normal"}],
+             transcript_age=1)
+    assert B.detect_state() == "idle"                 # but still live, not resting
+
+
+def test_a_running_tool_keeps_working_longer(sessions):
+    quiet = B.WORKING_QUIET_SEC + 60                  # e.g. a 3-minute test run
+    sessions("a", "working", age=quiet, event="PreToolUse",
+             transcript=[_msg("assistant", quiet)], transcript_age=quiet)
+    assert B.detect_state() == "working"
+
+
+def test_a_fresh_transcript_keeps_working(sessions):
+    # the last hook event is old, but Claude is still writing (long thinking)
+    sessions("a", "working", age=B.WORKING_QUIET_SEC + 60, event="PostToolUse",
+             transcript=[_msg("assistant", 2)], transcript_age=2)
+    assert B.detect_state() == "working"
+
+
+# --- asking: questions and permission prompts; answered prompts clear
+def test_unanswered_asking_stays_asking(sessions):
+    sessions("a", "asking", age=600, event="PermissionRequest",
+             transcript=[_msg("assistant", 601)], transcript_age=601)
+    assert B.detect_state() == "asking"
+
+
+def test_asking_auto_resolved_when_transcript_moves_on(sessions):
+    # a message written 5 s AFTER the asking event -> answered / auto-resolved
+    sessions("a", "asking", age=10, transcript=[_msg("user", 5)], transcript_age=5)
+    assert B.detect_state() == "working"
+
+
+def test_asking_answered_with_esc_is_idle(sessions):
+    sessions("a", "asking", age=10, event="PermissionRequest",
+             transcript=[_msg("user", 4, "[Request interrupted by user for tool use]")])
+    assert B.detect_state() == "idle"
+
+
+def test_bookkeeping_lines_do_not_clear_asking(sessions):
+    # Claude Code also appends lines like {"type": "ai-title"} while you think;
+    # they change the file's mtime but are not an answer.
+    sessions("a", "asking", age=20, event="PreToolUse",
+             transcript=[_msg("assistant", 21), {"type": "ai-title", "title": "x"},
+                         {"type": "mode", "mode": "normal"}], transcript_age=1)
+    assert B.detect_state() == "asking"
+
+
+def test_old_asking_is_dropped_after_a_day(sessions):
+    sessions("a", "asking", age=B.ASKING_STALE_SEC + 1)
+    assert B.detect_state() == "resting"
+
+
+def test_question_and_permission_become_asking_through_the_real_hook(sessions):
+    for sid, ev in (("q", {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+                           "tool_input": {"questions": [{"question": "Ship it?"}]}}),
+                    ("p", {"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                           "tool_input": {"command": "rm -rf build"}})):
+        hook.handle({"session_id": sid, **ev}, B.SESSIONS_DIR)
+    recs = {r["_key"]: r for r in B.live_sessions()}
+    assert recs["q"]["effective_state"] == recs["p"]["effective_state"] == "asking"
+    assert recs["q"]["reason"] == "Ship it?"
+    assert recs["p"]["reason"] == "Bash: rm -rf build"
+
+
+def test_idle_reminder_never_becomes_asking(sessions):
+    hook.handle({"session_id": "a", "hook_event_name": "Stop"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "Notification",
+                 "notification_type": "idle_prompt",
+                 "message": "Claude is waiting for your input"}, B.SESSIONS_DIR)
+    assert B.detect_state() == "done"
+
+
+# --- tolerant, cheap reading of the shared folder
 def test_corrupt_file_is_ignored(sessions):
     (B.SESSIONS_DIR / "bad.json").write_text("{not json")
     sessions("a", "working")
     assert B.detect_state() == "working"
+
+
+@pytest.mark.parametrize("content", [
+    "[1, 2]",                                        # not an object
+    '{"state": "working"}',                          # no ts
+    '{"state": "working", "ts": "soon"}',            # ts not a number
+    '{"state": "working", "ts": NaN}',
+    '{"state": "dancing", "ts": 9e99}',              # unknown state
+    '{"ts": 9e99}',                                  # no state
+])
+def test_files_that_are_not_session_records_are_ignored(sessions, content):
+    (B.SESSIONS_DIR / "odd.json").write_text(content.replace("9e99", str(time.time())))
+    (B.SESSIONS_DIR / "notes.txt").write_text("{}")
+    assert B.detect_state() == "resting"
+
+
+def test_older_script_record_with_extra_fields_is_read(sessions):
+    # shape written by the older write_state.sh: int ts, extra fields, no
+    # "event" / "project" / "reason"
+    rec = {"state": "working", "ts": int(time.time()), "work_started": 1,
+           "session": "old", "transcript": "", "cwd": "/Users/me/shop",
+           "term": "vscode", "app_id": "x", "iterm_id": "", "tty": "", "ppids": "1,2"}
+    (B.SESSIONS_DIR / "old.json").write_text(json.dumps(rec))
+    [r] = B.live_sessions()
+    assert r["effective_state"] == "working"
+    assert r["project"] == "shop" and r["reason"] == ""
+    assert r["ppids"] == "1,2"                       # extra fields pass through
+
+
+def test_unchanged_files_are_not_read_again(sessions, monkeypatch):
+    sessions("a", "working")
+    reads = []
+    real_load = json.load
+    monkeypatch.setattr(B.json, "load", lambda f: reads.append(1) or real_load(f))
+    B.detect_state()
+    B.detect_state()
+    assert len(reads) == 1                           # second poll used the cache
+    sessions("a", "done", event="Stop")              # a new write is picked up
+    assert B.detect_state() == "done" and len(reads) == 2
+    (B.SESSIONS_DIR / "a.json").unlink()
+    assert B.detect_state() == "resting" and B._record_cache == {}
+
+
+def test_transcript_tail_is_cached_by_signature(sessions):
+    sessions("a", "working", event="PostToolUse", transcript=[_msg("assistant", 1)])
+    B.detect_state()
+    assert len(B._tail_cache) == 1
 
 
 # -------------------------------------------------------------------- fleet

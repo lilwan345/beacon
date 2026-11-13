@@ -45,6 +45,7 @@ import subprocess
 import threading
 import time
 import wave as wavemod
+from datetime import datetime
 from math import sin, cos, pi, exp
 from pathlib import Path
 from typing import Iterator, Optional
@@ -70,67 +71,219 @@ FRAME_MS = 33
 STATES = ["idle", "working", "asking", "done", "confused", "resting"]
 
 # ------------------------------------------------------------------ detection
-# One JSON file per Claude Code session: {"state", "ts", "transcript", ...}.
-# A file's raw state is turned into an *effective* one with staleness windows,
-# and a false-asking guard: if the transcript was written after the "asking"
-# event, the permission was auto-resolved and Claude is working again.
-TRANSCRIPT_FRESH_SEC = 15.0
-HOOK_GRACE_SEC = 5.0
-WORKING_FALLBACK_SEC = 300.0
-ASKING_STALE_SEC = 86400.0
-IDLE_STALE_SEC = 30.0
-EVENT_STALE_SEC = 6.0
-_EVENT_STATES = ("confused", "done")
+# One JSON file per Claude Code session: {"state", "ts", "transcript", ...},
+# written by hooks/beacon_hook.py (or an older script that shares the folder).
+# Each file's raw state becomes an *effective* state using timeouts and the
+# session's transcript (Claude Code's running .jsonl log). The plain-English
+# version of every rule below is docs/STATE_RULES.md; keep the two in sync.
+#
+#   resting   no live session at all (the overall state when nothing is left)
+#   idle      a session is open but nothing is happening
+#   working / asking / done / confused   as the hook reported, with guards
+SESSION_STATES = ("idle", "working", "asking", "done", "confused")
+
+ANSWER_GRACE_SEC = 0.5        # a transcript message this long after an event = a reply
+EVENT_STALE_SEC = 6.0         # "done" / "confused" show this long, then idle
+WORKING_QUIET_SEC = 120.0     # working, but no event or transcript write for this long -> idle
+TOOL_RUNNING_SEC = 600.0      # ...unless a tool is running (Bash may take up to 10 min)
+ASKING_STALE_SEC = 86400.0    # an unanswered question is dropped after a day
+SESSION_STALE_SEC = 7200.0    # Beacon-hook file with no activity for 2 h = crashed session
+LEGACY_STALE_SEC = 1800.0     # older-script file (never deleted on exit): live for 30 min
+TRANSCRIPT_TAIL_BYTES = 65536 # how much of the end of a transcript we read
+INTERRUPT_MARK = "[Request interrupted by user"   # what Claude Code logs on Esc
+
 _PRIORITY = {"asking": 3, "confused": 2.5, "working": 2, "done": 1.5,
              "idle": 1, "resting": 0}
 
+# Caches so a poll every 0.5 s stays cheap: a file is only re-read when its
+# (inode, mtime, size) changes. The hook replaces files atomically, so every
+# write gives a new inode.
+_record_cache: dict = {}      # session file path -> (signature, record or None)
+_tail_cache: dict = {}        # transcript path   -> (signature, (last_msg_ts, interrupted))
+
+
+def _signature(st: os.stat_result) -> tuple:
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _valid_record(d) -> Optional[dict]:
+    """The record if it looks like a session file, else None.
+
+    Extra fields are fine (other tools add their own). Fields added later
+    ("project", "reason", "event") may be missing in files from older hooks.
+    """
+    if not isinstance(d, dict) or d.get("state") not in SESSION_STATES:
+        return None
+    try:
+        ts = float(d["ts"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(ts):
+        return None
+    rec = dict(d)
+    rec["ts"] = ts
+    transcript = rec.get("transcript")
+    rec["transcript"] = transcript if isinstance(transcript, str) else ""
+    cwd = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
+    if not isinstance(rec.get("project"), str) or not rec.get("project"):
+        rec["project"] = os.path.basename(cwd.rstrip("/")) if cwd else ""
+    if not isinstance(rec.get("reason"), str):
+        rec["reason"] = ""
+    return rec
+
+
+def _read_records() -> list:
+    """Every valid session record in SESSIONS_DIR, re-reading only changed files."""
+    try:
+        entries = [e for e in os.scandir(SESSIONS_DIR)
+                   if e.name.endswith(".json") and not e.name.startswith(".")]
+    except OSError:                                  # folder missing or unreadable
+        _record_cache.clear()
+        return []
+    records, seen = [], set()
+    for entry in entries:
+        try:
+            sig = _signature(entry.stat())
+        except OSError:
+            continue
+        seen.add(entry.path)
+        cached = _record_cache.get(entry.path)
+        if cached is None or cached[0] != sig:
+            try:
+                with open(entry.path, encoding="utf-8") as f:
+                    rec = _valid_record(json.load(f))
+            except (OSError, ValueError):            # ValueError covers bad JSON
+                rec = None
+            cached = (sig, rec)
+            _record_cache[entry.path] = cached
+        if cached[1] is not None:
+            rec = dict(cached[1])                    # callers may modify their copy
+            rec["_key"] = str(rec.get("session") or Path(entry.path).stem)
+            records.append(rec)
+    for path in list(_record_cache):                 # forget deleted files
+        if path not in seen:
+            del _record_cache[path]
+    return records
+
+
+def _parse_iso(stamp) -> Optional[float]:
+    """'2026-11-13T02:11:43.002Z' -> epoch seconds, or None."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _is_interrupt(entry: dict) -> bool:
+    """True for the user-side line Claude Code writes when you press Esc.
+
+    Only the message's own text counts, never a tool result, so a command
+    that merely prints this phrase can't fake an interrupt.
+    """
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content.startswith(INTERRUPT_MARK)
+    if isinstance(content, list):
+        return any(isinstance(b, dict) and b.get("type") == "text"
+                   and str(b.get("text", "")).startswith(INTERRUPT_MARK)
+                   for b in content)
+    return False
+
+
+def _transcript_tail(path: str, st: os.stat_result) -> tuple:
+    """(time of the last user/assistant message, was it an Esc interrupt?).
+
+    Reads only the end of the file, and only when the file has changed.
+    Bookkeeping lines (titles, modes, snapshots) are skipped: they get written
+    at odd times and say nothing about whether you answered. (None, False)
+    if no message is found in the tail.
+    """
+    sig = _signature(st)
+    cached = _tail_cache.get(path)
+    if cached and cached[0] == sig:
+        return cached[1]
+    result = (None, False)
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, st.st_size - TRANSCRIPT_TAIL_BYTES))
+            lines = f.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in reversed(lines):                     # newest first
+        try:
+            entry = json.loads(line)
+        except ValueError:                           # e.g. the cut-off first line
+            continue
+        if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
+            result = (_parse_iso(entry.get("timestamp")), _is_interrupt(entry))
+            break
+    _tail_cache[path] = (sig, result)
+    return result
+
+
+def _effective_state(rec: dict, now: float) -> Optional[str]:
+    """What one session file means right now, or None if it is not live."""
+    state, ts = rec["state"], rec["ts"]
+    age = now - ts
+    if age > ASKING_STALE_SEC:                       # long dead: skip the stat
+        return None
+
+    # What the transcript tells us (all optional: older files may lack it).
+    tmtime, last_msg, interrupted = 0.0, None, False
+    if rec["transcript"]:
+        try:
+            st = os.stat(rec["transcript"])
+            tmtime = st.st_mtime
+            last_msg, interrupted = _transcript_tail(rec["transcript"], st)
+        except OSError:
+            pass
+    reply_time = last_msg if last_msg is not None else tmtime
+    replied_after_event = reply_time > ts + ANSWER_GRACE_SEC
+    interrupted = interrupted and replied_after_event  # Esc pressed after this event
+    # Two kinds of "recent": any write at all keeps the session alive, but only
+    # a real message (or an event) counts as work. Claude Code also appends
+    # bookkeeping lines to an open, waiting session.
+    last_activity = max(ts, tmtime)
+    last_work = max(ts, reply_time)
+
+    if state == "asking":
+        if not replied_after_event:
+            return "asking"                          # still waiting for you
+        state = "working"                            # answered: judge it as work
+    if state == "working":
+        if interrupted:
+            eff = "idle"                             # Esc: no Stop event will come
+        else:
+            limit = TOOL_RUNNING_SEC if rec.get("event") == "PreToolUse" else WORKING_QUIET_SEC
+            eff = "working" if now - last_work <= limit else "idle"
+    elif state in ("done", "confused"):
+        eff = state if age <= EVENT_STALE_SEC else "idle"
+    else:
+        eff = "idle"
+
+    # Is the session still open? Beacon's own hook deletes the file on
+    # SessionEnd, so its files only need a long crash timeout. Files from
+    # older scripts are never deleted, so they get a shorter one.
+    stale_after = SESSION_STALE_SEC if rec.get("event") else LEGACY_STALE_SEC
+    if now - last_activity > stale_after:
+        return None
+    return eff
+
 
 def _effective_states(now: float) -> Iterator[tuple]:
-    if not SESSIONS_DIR.exists():
-        return
-    for f in SESSIONS_DIR.glob("*.json"):
-        try:
-            d = json.loads(f.read_text())
-            ts = float(d["ts"])
-            state = str(d["state"])
-            transcript = str(d.get("transcript", ""))
-        except (json.JSONDecodeError, KeyError, OSError, ValueError, TypeError):
-            continue
-        age = now - ts
-        try:
-            tmtime = os.path.getmtime(transcript) if transcript else 0.0
-        except OSError:
-            tmtime = 0.0
-        fresh = (now - tmtime) <= TRANSCRIPT_FRESH_SEC if tmtime else False
-        after_event = tmtime > ts + 0.5
-
-        eff: Optional[str] = None
-        if state == "asking":
-            if age > ASKING_STALE_SEC:
-                continue
-            if after_event:           # auto-resolved permission → not asking
-                if fresh:
-                    eff = "working"
-                elif age <= IDLE_STALE_SEC:
-                    eff = "idle"
-            else:
-                eff = "asking"
-        elif state == "working":
-            if age <= HOOK_GRACE_SEC or fresh or age <= WORKING_FALLBACK_SEC:
-                eff = "working"
-            elif age <= IDLE_STALE_SEC:
-                eff = "idle"
-        elif state in _EVENT_STATES:
-            if age <= EVENT_STALE_SEC:
-                eff = state
-            elif age <= IDLE_STALE_SEC:
-                eff = "idle"
-        else:
-            if age <= IDLE_STALE_SEC:
-                eff = "idle"
+    """(effective state, record) for every live session."""
+    records = _read_records()
+    in_use = {rec["transcript"] for rec in records}
+    for path in list(_tail_cache):                   # forget transcripts no file names
+        if path not in in_use:
+            del _tail_cache[path]
+    for rec in records:
+        eff = _effective_state(rec, now)
         if eff is not None:
-            d["_key"] = str(d.get("session") or f.stem)
-            yield eff, d
+            yield eff, rec
 
 
 def detect_state() -> str:
