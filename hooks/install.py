@@ -4,6 +4,7 @@
     python3 hooks/install.py              # add the hook for every event Beacon uses
     python3 hooks/install.py --dry-run    # show what would change, write nothing
     python3 hooks/install.py --uninstall  # remove Beacon's entries again
+    python3 hooks/install.py --dry-run --settings /tmp/copy.json   # try it on a copy
 
 Idempotent, and it keeps a timestamped backup of settings.json before writing.
 Hooks you already have are left alone. If another set of hooks already writes
@@ -75,9 +76,12 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true",
                     help="install even if other hooks already write the session files")
+    ap.add_argument("--settings", type=Path, default=None,
+                    help=f"settings file to change (default: {SETTINGS})")
     args = ap.parse_args()
+    path = args.settings or SETTINGS
 
-    settings = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+    settings = json.loads(path.read_text()) if path.exists() else {}
     before = json.dumps(settings, indent=2, sort_keys=True)
 
     if args.uninstall:
@@ -88,25 +92,28 @@ def main() -> None:
         if others and not args.force:
             print("Other hooks already write ~/.ai-desktop-toy/sessions/, which Beacon reads:")
             print("  " + others[0])
-            print("Beacon will work with those as-is. Nothing changed (use --force to add Beacon's own hook too).")
+            print("Beacon can read their files, but without SessionStart/End, questions as")
+            print("'asking' or reasons (see docs/STATE_RULES.md). Nothing changed. Use --force")
+            print("to add Beacon's hook too; remove the other hooks first, or both will")
+            print("write the same file.")
             return
         n = install(settings)
         msg = f"registered {HOOK.name} for {n} events"
 
     after = json.dumps(settings, indent=2, sort_keys=True)
     if after == before:
-        print(f"{SETTINGS} already up to date.")
+        print(f"{path} already up to date.")
         return
     if args.dry_run:
-        print(f"[dry run] would write {SETTINGS} ({msg}):\n{json.dumps(settings, indent=2)}")
+        print(f"[dry run] would write {path} ({msg}):\n{json.dumps(settings, indent=2)}")
         return
-    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-    if SETTINGS.exists():
-        backup = SETTINGS.with_name(f"settings.json.bak-{time.strftime('%Y%m%d-%H%M%S')}")
-        shutil.copy2(SETTINGS, backup)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        backup = path.with_name(f"{path.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(path, backup)
         print(f"backup: {backup}")
-    SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
-    print(f"{msg} in {SETTINGS}. New Claude Code sessions pick it up.")
+    path.write_text(json.dumps(settings, indent=2) + "\n")
+    print(f"{msg} in {path}. New Claude Code sessions pick it up.")
 
 
 if __name__ == "__main__":

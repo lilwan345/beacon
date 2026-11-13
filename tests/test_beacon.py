@@ -488,6 +488,29 @@ def test_install_is_idempotent_and_uninstall_restores(tmp_path, monkeypatch):
     assert list(tmp_path.glob("settings.json.bak-*"))
 
 
+def test_install_dry_run_on_a_copy_writes_nothing(tmp_path, monkeypatch, capsys):
+    copy = tmp_path / "copy.json"
+    original = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+    copy.write_text(json.dumps(original))
+    # point the default somewhere that must stay untouched
+    monkeypatch.setattr(installer, "SETTINGS", tmp_path / "must-not-exist.json")
+    monkeypatch.setattr(sys, "argv", ["install.py", "--dry-run", "--settings", str(copy)])
+    installer.main()
+    out = capsys.readouterr().out
+    assert "[dry run]" in out and "SessionStart" in out and "SessionEnd" in out
+    assert json.loads(copy.read_text()) == original
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["copy.json"]   # no backup either
+
+
+def test_install_registers_the_lifecycle_events():
+    settings = {}
+    installer.install(settings)
+    for event in ("SessionStart", "SessionEnd", "PermissionRequest", "PreToolUse",
+                  "Notification", "Stop", "StopFailure", "UserPromptSubmit"):
+        assert any("beacon_hook.py" in h["command"]
+                   for g in settings["hooks"][event] for h in g["hooks"])
+
+
 def test_install_defers_to_existing_session_hooks(tmp_path, monkeypatch, capsys):
     settings = tmp_path / "settings.json"
     other = {"hooks": {"Stop": [{"hooks": [
