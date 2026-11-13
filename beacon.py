@@ -602,6 +602,14 @@ SOUND_MODES = {"alerts": "Alerts only (one bell when Claude needs you)",
                "all": "All (bell, plus a soft chime when a turn is done)",
                "off": "Off"}
 DEFAULT_SOUND = "alerts"
+
+# How big the whole object is drawn. All geometry in this file is in points at
+# size 1.0 (the lens is 112 pt across); the window simply zooms the drawing, so
+# every size is equally sharp. Chosen from the menu-bar menu and remembered.
+SIZES = {"small": ("Small (112 pt)", 1.0),
+         "medium": ("Medium (168 pt)", 1.5),
+         "large": ("Large (224 pt)", 2.0)}
+DEFAULT_SIZE = "small"
 BELL_GAP_S = 60.0             # never two bells within this long
 
 
@@ -2300,13 +2308,8 @@ class Beacon(QWidget):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(WIN, WIN)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
-        # Clicks outside this circle fall through to whatever is underneath.
-        self.setMask(QRegion(QRect(math.floor(CX - MASK_R), math.floor(CY - MASK_R),
-                                   math.ceil(2 * MASK_R) + 1, math.ceil(2 * MASK_R) + 1),
-                             QRegion.Ellipse))
 
         self.sounds = ensure_sounds()
         self.prefs, changed = migrate_prefs(load_prefs())
@@ -2315,6 +2318,11 @@ class Beacon(QWidget):
             self.sound_mode = DEFAULT_SOUND
         if changed:
             save_prefs(self.prefs)
+        self.size_name = self.prefs.get("size", DEFAULT_SIZE)
+        if self.size_name not in SIZES:
+            self.size_name = DEFAULT_SIZE
+        self.zoom = SIZES[self.size_name][1]
+        self._apply_zoom()
 
         fleet = live_sessions()
         self.lens = Lens(overall_state(fleet), fleet)
@@ -2351,13 +2359,53 @@ class Beacon(QWidget):
         _float_above_all(self)
         self._kick()
 
+    # ----- size
+    def _apply_zoom(self):
+        """Size the window and its click mask for the current zoom. The
+        drawing itself is zoomed in paintEvent."""
+        z = self.zoom
+        self.win = round(WIN * z)
+        self.setFixedSize(self.win, self.win)
+        # Clicks outside this circle fall through to whatever is underneath.
+        r = MASK_R * z
+        self.setMask(QRegion(QRect(math.floor(CX * z - r), math.floor(CY * z - r),
+                                   math.ceil(2 * r) + 1, math.ceil(2 * r) + 1),
+                             QRegion.Ellipse))
+
+    def set_size(self, name: str):
+        """Change size from the menu, keeping the object's centre where it is."""
+        if name not in SIZES or name == self.size_name:
+            return
+        centre = self.pos() + QPointF(CX * self.zoom, CY * self.zoom).toPoint()
+        self.size_name, self.zoom = name, SIZES[name][1]
+        self._apply_zoom()
+        x = centre.x() - round(CX * self.zoom)
+        y = centre.y() - round(CY * self.zoom)
+        self.move(*self._keep_visible(x, y))
+        self.prefs["size"] = name
+        save_prefs(self.prefs)
+        self._save_position()
+        self._place_label()
+        self.update()
+
     # ----- position
     def _default_position(self, screen=None):
         scr = screen or QApplication.primaryScreen()
         if scr is None:
             return 0, 0
         g = scr.availableGeometry()
-        return g.x() + g.width() - 2 - WIN, g.y() + g.height() - 2 - WIN
+        return g.x() + g.width() - 2 - self.win, g.y() + g.height() - 2 - self.win
+
+    def _keep_visible(self, x: int, y: int) -> tuple:
+        """Clamp a window position so the whole object stays on its screen."""
+        scr = QGuiApplication.screenAt(QRect(x, y, self.win, self.win).center())
+        if scr is None:                       # that screen is gone
+            return self._default_position()
+        g = scr.availableGeometry()
+        m = int((CX - R_OUT) * self.zoom)     # the transparent margin may hang off
+        x = max(g.left() - m, min(x, g.right() + 1 - self.win + m))
+        y = max(g.top() - m, min(y, g.bottom() + 1 - self.win + m))
+        return x, y
 
     def _restore_position(self):
         x, y = self._default_position()
@@ -2369,15 +2417,7 @@ class Beacon(QWidget):
                 x, y = x + 132 - int(CX), y + 142 - int(CY)
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        scr = QGuiApplication.screenAt(QRect(x, y, WIN, WIN).center())
-        if scr is None:                       # that screen is gone
-            x, y = self._default_position()
-        else:                                 # keep the whole object visible
-            g = scr.availableGeometry()
-            m = int(CX - R_OUT)
-            x = max(g.left() - m, min(x, g.right() + 1 - WIN + m))
-            y = max(g.top() - m, min(y, g.bottom() + 1 - WIN + m))
-        self.move(x, y)
+        self.move(*self._keep_visible(x, y))
 
     def _save_position(self):
         try:
@@ -2482,13 +2522,15 @@ class Beacon(QWidget):
         gap, y = label_anchor(m, self.A.sc)
         origin = self.mapToGlobal(QPointF(0, 0))
         scr = self.screen().availableGeometry() if self.screen() else None
-        mirror = scr is not None and origin.x() + CX < scr.center().x()   # left half
-        edge_x = origin.x() + CX + (gap if mirror else -gap)
+        z = self.zoom                         # gap and y are in unzoomed points
+        mirror = scr is not None and origin.x() + CX * z < scr.center().x()   # left half
+        edge_x = origin.x() + (CX + (gap if mirror else -gap)) * z
         self.label.place(m.folder, STATE_WORD.get(m.state, m.state),
-                         edge_x, origin.y() + y, mirror, _clamp(self._hover_a))
+                         edge_x, origin.y() + y * z, mirror, _clamp(self._hover_a))
 
     def paintEvent(self, ev):
         p = QPainter(self)
+        p.scale(self.zoom, self.zoom)         # all drawing below is in unzoomed points
         hover = self._hover_id if self._hover_a > 0.01 else None
         render_scene(p, self.lens.pal, self.A, self.lens.row.visible(), hover)
         p.end()
@@ -2507,9 +2549,10 @@ class Beacon(QWidget):
     def mousePressEvent(self, ev):
         if ev.button() != Qt.LeftButton:
             return
-        pos = ev.position()
+        pos = ev.position() / self.zoom       # pointer in unzoomed points
         kind, key = press_target(pos.x(), pos.y(), self.lens.row.visible(), self.A.sc)
-        self._press = (pos, ev.globalPosition(), kind, key)   # the target is decided now
+        # Keep the raw window position too: dragging moves the window by it.
+        self._press = (ev.position(), ev.globalPosition(), kind, key)   # target decided now
         self._dragging = False
         if kind is not None:
             self.A.pressed = True                 # a small physical "press"
@@ -2517,7 +2560,7 @@ class Beacon(QWidget):
 
     def mouseMoveEvent(self, ev):
         if self._press is None:
-            self._set_pointer(ev.position())
+            self._set_pointer(ev.position() / self.zoom)
             return
         start_local, start_global = self._press[0], self._press[1]
         delta = ev.globalPosition() - start_global
@@ -2653,18 +2696,24 @@ def main():
     sound_actions = {m: action(label, lambda _=False, m=m: w.set_sound_mode(m),
                                parent=sound_menu, group=sounds, checkable=True)
                      for m, label in SOUND_MODES.items()}
+    size_menu = menu.addMenu("Size")
+    sizes = QActionGroup(size_menu)
+    size_actions = {n: action(label, lambda _=False, n=n: w.set_size(n),
+                              parent=size_menu, group=sizes, checkable=True)
+                    for n, (label, _zoom) in SIZES.items()}
     menu.addSeparator()
     action("Quit Beacon", app.quit)
 
     def sync_checks():                        # keys can change the mode too
         mode_actions[w.mode()].setChecked(True)
         sound_actions[w.sound_mode].setChecked(True)
+        size_actions[w.size_name].setChecked(True)
     menu.aboutToShow.connect(sync_checks)
     sync_checks()
 
     tray.setContextMenu(menu)
     tray.setToolTip("Beacon — when Claude needs you, the beacon turns to you")
-    tray._refs = (menu, modes, sounds, keep)  # keep from GC
+    tray._refs = (menu, modes, sounds, sizes, keep)  # keep from GC
     tray.show()
 
     app.exec()
