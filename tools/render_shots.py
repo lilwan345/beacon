@@ -12,16 +12,17 @@ name@2x.png at 2x device pixels.
     assets/asking.png     the asking moment at 3x zoom
     assets/fleet.png      three sessions, one asking, with the hover label
 
-    ../beacon-redesign/final/qt-shots/   the same frames over a dark terminal,
-                          a white document and a busy wallpaper, plus the
-                          asking sequence and the marker classes, to compare
-                          side by side with the mockup's shots/
+With --compare DIR it also writes, into DIR, the same frames over a dark
+terminal, a white document and a busy wallpaper, plus the asking sequence,
+the hover label and the marker classes, to compare side by side with the
+design mockup's screenshots.
 
-Run:  QT_QPA_PLATFORM=offscreen python3 tools/render_shots.py
+Run:  QT_QPA_PLATFORM=offscreen python3 tools/render_shots.py [--compare DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -37,7 +38,6 @@ from PySide6.QtWidgets import QApplication
 import beacon as B
 
 ASSETS = ROOT / "assets"
-QT_SHOTS = ROOT.parent / "beacon-redesign" / "final" / "qt-shots"
 
 DARK = QColor(30, 30, 30)            # a dark terminal
 WHITE = QColor(255, 255, 255)        # a white document
@@ -143,7 +143,7 @@ def save(img_for_dpr, name: str, folder: Path) -> None:
         img = img_for_dpr(dpr)
         path = folder / f"{name}{suffix}.png"
         img.save(str(path))
-        print(f"wrote {path.relative_to(ROOT.parent)}  {img.width()}x{img.height()}")
+        print(f"wrote {path}  {img.width()}x{img.height()}")
 
 
 def painted(w: float, h: float, bg, paint):
@@ -173,7 +173,7 @@ def asking_sequence(times=(0.5, 1.2, 1.5, 1.9, 2.4, 3.0, 4.0)) -> list:
     while want_times:
         if t >= next_poll - 1e-9:
             recs = fleet(FLEET3 if t >= -1e-9 else before)
-            lens.poll(B.overall_state(recs), recs, now + t)
+            lens.poll(recs, now + t)
             next_poll += B.POLL_S
         lens.tick(dt, now + t)
         t += dt
@@ -212,7 +212,12 @@ def single(state: str, zoom: float, row=None, hover=None, size=(460.0, 460.0), b
         if backdrop:
             backdrop(p, QRectF(0, 0, w, h))
         # with a hover label, push the lens right so the label fits on its left
-        cx = w - zoom * (B.R_OUT + 3) if hover else w / 2
+        cx = w / 2
+        if hover:
+            m = row.marks[hover]
+            gap, _ = B.label_anchor(m, (A or B.held_anim(state)).sc)
+            room = zoom * (gap + B.label_width(m.folder, B.STATE_WORD[m.state])) + 12
+            cx = max(w - zoom * (B.R_OUT + 3), room)
         draw_lens(p, cx, h / 2, zoom, state, A=A, pal=pal, row=row, hover=hover)
     return painted(w, h, bg, paint)
 
@@ -233,18 +238,22 @@ def background_strip(backdrop_name: str):
 
 def sequence_strip():
     shots = asking_sequence()
-    w, h = 7 * 270.0, 420.0
+    w, h = 7 * 270.0, 470.0
 
     def paint(p):
         for i, (t, pal, A, row) in enumerate(shots):
             cx = i * 270 + 135
             draw_lens(p, cx, 150, 2.2, "asking", A=A, pal=pal, row=row)
-            draw_lens(p, cx, 330, 1, "asking", A=A, pal=pal, row=row)
-            text(p, QRectF(cx - 60, 398, 120, 18), f"+{t:.1f} s", 12, QColor(200, 202, 208))
+            draw_lens(p, cx, 385, 1, "asking", A=A, pal=pal, row=row)
+            text(p, QRectF(cx - 60, 448, 120, 18), f"+{t:.1f} s", 12, QColor(200, 202, 208))
     return painted(w, h, DARK, paint)
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description="Render Beacon's states to PNGs.")
+    ap.add_argument("--compare", type=Path, metavar="DIR",
+                    help="also write the design-review frames into DIR")
+    args = ap.parse_args()
     QApplication([])
     for st in B.STATES:
         save(per_state(st), f"state-{st}", ASSETS)
@@ -253,23 +262,28 @@ def main() -> None:
     save(single("asking", 3, row=held_row(FLEET3), hover="c", size=(700.0, 440.0)),
          "fleet", ASSETS)
 
-    # For comparing with the mockup's shots/ (same backgrounds, same frames).
-    save(background_strip("dark"), "states-dark", QT_SHOTS)
-    save(background_strip("light"), "states-light", QT_SHOTS)
-    save(background_strip("busy"), "states-busy", QT_SHOTS)
+    if args.compare:
+        compare_shots(args.compare)
+
+
+def compare_shots(out: Path) -> None:
+    """For comparing with the mockup's shots/ (same backgrounds, same frames)."""
+    save(background_strip("dark"), "states-dark", out)
+    save(background_strip("light"), "states-light", out)
+    save(background_strip("busy"), "states-busy", out)
     for st in B.STATES:
-        save(single(st, 3, size=(440.0, 440.0), bg=DARK), f"{st}-3x", QT_SHOTS)
-    save(single("asking", 3, size=(440.0, 440.0), bg=WHITE), "asking-light", QT_SHOTS)
+        save(single(st, 3, size=(440.0, 440.0), bg=DARK), f"{st}-3x", out)
+    save(single("asking", 3, size=(440.0, 440.0), bg=WHITE), "asking-light", out)
     save(single("asking", 3, size=(440.0, 440.0), bg=None, backdrop=busy_wallpaper),
-         "asking-busy", QT_SHOTS)
-    save(single("asking", 2, row=held_row(FLEET3), hover="c", size=(440.0, 440.0), bg=DARK),
-         "hover", QT_SHOTS)
+         "asking-busy", out)
+    save(single("asking", 2, row=held_row(FLEET3), hover="c", size=(560.0, 440.0), bg=DARK),
+         "hover", out)
     save(single("asking", 3, row=held_row(FLEET5_ALL), size=(440.0, 440.0), bg=DARK),
-         "markers", QT_SHOTS)
+         "markers", out)
     noask = [(k, f, "confused" if s == "asking" else s) for k, f, s in FLEET5_ALL]
     save(single("confused", 3, row=held_row(noask), size=(440.0, 440.0), bg=DARK),
-         "markers-noask", QT_SHOTS)
-    save(sequence_strip(), "asking-sequence", QT_SHOTS)
+         "markers-noask", out)
+    save(sequence_strip(), "asking-sequence", out)
 
 
 if __name__ == "__main__":

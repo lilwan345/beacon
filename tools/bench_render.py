@@ -47,7 +47,7 @@ def bench(dpr: float) -> list:
     now = 1000.0
     times = []
     for state in B.STATES:
-        lens.poll(state, fleet_for(state), now, arm=False)   # like Force state
+        lens.poll(fleet_for(state), now, forced=state)   # like Force state
         for _ in range(FRAMES_PER_STATE):
             t0 = time.perf_counter()
             lens.tick(DT, now)
