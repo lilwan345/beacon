@@ -61,7 +61,7 @@ jump straight to that session's terminal.
    `~/.ai-desktop-toy/sessions/`; Beacon aggregates across concurrent
    sessions: asking is sticky, a transcript-freshness guard kills false
    "asking", and priority runs asking > confused > working > done > idle >
-   resting.
+   resting. Every rule and timeout is in [docs/STATE_RULES.md](docs/STATE_RULES.md).
 6. **Precision over recall.** Only a real permission prompt or a question to
    you becomes *asking*, and only an API error ending the turn becomes
    *confused*; a failing test or an idle reminder never cries wolf. One false
@@ -69,7 +69,7 @@ jump straight to that session's terminal.
 
 ## Run
 
-**Requires:** macOS · Python 3.9+ · PySide6 (`pip install PySide6`)
+**Requires:** macOS · Python 3.9+ · PySide6 and pyobjc (`pip install -r requirements.txt`)
 
 ```bash
 python3 hooks/install.py   # once: registers the hook in ~/.claude/settings.json
@@ -80,6 +80,7 @@ The installer backs up `settings.json` first, leaves your other hooks alone,
 and is safe to re-run (`--dry-run` to preview, `--uninstall` to remove). New
 Claude Code sessions pick the hook up. If other hooks already write
 `~/.ai-desktop-toy/sessions/`, it leaves them in charge and changes nothing.
+To try it safely first: `python3 hooks/install.py --dry-run --settings <a copy>`.
 
 - **Drag** to move (position persists to `~/.beacon/window.json`)
 - **Click** = knock on the glass: it wobbles, gulls scatter — and if Claude
@@ -103,7 +104,8 @@ pkill -f beacon.py
 
 ```
 beacon.py   everything: state detection, sound synth, palettes, renderer,
-            widget. Stdlib + PySide6 only.
+            widget. Stdlib + PySide6 (+ pyobjc on macOS to float above all).
+docs/       STATE_RULES.md — what triggers each state, and every timeout
 hooks/      beacon_hook.py (the Claude Code hook, stdlib only) + install.py
 run.sh      launcher
 tools/      render_shots.py — regenerates the README images offscreen
