@@ -20,7 +20,7 @@ With 2+ sessions open, each one gets a small capsule marker on the lower arc
 of the bezel. The asking session's marker turns to 6 o'clock, right under the
 amber path, so beam, path and marker all point the same way.
 
-Design rules (the numbers live in the redesign's SPEC.md):
+Design rules (the detection rules are in docs/STATE_RULES.md):
   * One accent colour. Amber means "asking" and appears nowhere else.
   * Black first. Each state differs from every other in at least two of
     brightness, shape of the light and motion, never by hue alone.
@@ -33,11 +33,13 @@ Click a marker to jump to that session's terminal. Click the lens to jump to
 the session that needs you (or the only one there is). Drag to move.
 Keys (when focused): 1-6 force a state, 0 live, T tour, Esc hide.
 
-Self-contained: stdlib + PySide6 (+ pyobjc on macOS). Writes only to ~/.beacon/.
+Self-contained: stdlib + PySide6 (+ pyobjc on macOS). Writes to ~/.beacon/,
+plus ~/.ai-desktop-toy/focus_request.json when you click a VS Code session.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -45,6 +47,7 @@ import os
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import wave as wavemod
@@ -131,7 +134,7 @@ def _valid_record(d) -> Optional[dict]:
     """The record if it looks like a session file, else None.
 
     Extra fields are fine (other tools add their own). Fields added later
-    ("project", "reason", "event") may be missing in files from older hooks.
+    ("project", "event", "pid") may be missing in files from older hooks.
     """
     if not isinstance(d, dict) or d.get("state") not in SESSION_STATES:
         return None
@@ -148,8 +151,6 @@ def _valid_record(d) -> Optional[dict]:
     cwd = rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
     if not isinstance(rec.get("project"), str) or not rec.get("project"):
         rec["project"] = os.path.basename(cwd.rstrip("/")) if cwd else ""
-    if not isinstance(rec.get("reason"), str):
-        rec["reason"] = ""
     return rec
 
 
@@ -215,34 +216,133 @@ def _is_interrupt(entry: dict) -> bool:
 
 
 def _transcript_tail(path: str, st: os.stat_result) -> tuple:
-    """(time of the last user/assistant message, was it an Esc interrupt?).
+    """(time of the last user/assistant message, time of the last user-type
+    line, was the last message an Esc interrupt?).
 
     Reads only the end of the file, and only when the file has changed.
     Bookkeeping lines (titles, modes, snapshots) are skipped: they get written
-    at odd times and say nothing about whether you answered. (None, False)
-    if no message is found in the tail.
+    at odd times and say nothing about whether you answered. A time is None
+    if no such line is found in the tail.
     """
     sig = _signature(st)
     cached = _tail_cache.get(path)
     if cached and cached[0] == sig:
         return cached[1]
-    result = (None, False)
+    last_msg, last_user, interrupted = None, None, False
     try:
         with open(path, "rb") as f:
             f.seek(max(0, st.st_size - TRANSCRIPT_TAIL_BYTES))
             lines = f.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
         lines = []
+    found_msg = False
     for line in reversed(lines):                     # newest first
         try:
             entry = json.loads(line)
         except ValueError:                           # e.g. the cut-off first line
             continue
-        if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
-            result = (_parse_iso(entry.get("timestamp")), _is_interrupt(entry))
+        if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
+            continue
+        if not found_msg:                            # the newest message of either kind
+            found_msg = True
+            last_msg, interrupted = _parse_iso(entry.get("timestamp")), _is_interrupt(entry)
+        if entry.get("type") == "user":              # the newest user-type line
+            last_user = _parse_iso(entry.get("timestamp"))
             break
+    result = (last_msg, last_user, interrupted)
     _tail_cache[path] = (sig, result)
     return result
+
+
+# ----- is the session's Claude Code process still running?
+def _session_pid(rec: dict) -> Optional[int]:
+    """The pid of the Claude Code process behind a session file, if the file
+    says. Beacon's hook writes "pid"; the older script writes "ppids", a
+    comma list of ancestors whose first entry is Claude Code."""
+    raw = rec.get("pid")
+    if raw is None and isinstance(rec.get("ppids"), str):
+        raw = rec["ppids"].split(",")[0]
+    try:
+        pid = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return pid if pid > 1 else None
+
+
+def _pid_alive(pid: int) -> bool:
+    """True if a process with this pid exists (signal 0 only checks)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:                                  # e.g. it exists but is not ours
+        return True
+    return True
+
+
+# ----- has a permission prompt been approved?
+# Approving a prompt writes nothing anywhere until the approved command ends:
+# no hook event and no transcript line. For Bash, the command you approved is
+# a new child process of Claude Code, started through Claude Code's shell
+# snapshot, so its arrival is the only sign you have answered. Listing
+# processes takes 30-40 ms, so it runs in a background thread and never
+# stalls a frame. If Claude Code ever starts commands differently, this
+# simply finds nothing and asking ends at the PostToolUse event as before.
+BASH_TOOL_MARK = "/shell-snapshots/"
+PS_REFRESH_SEC = 1.5
+
+
+def _etime_seconds(etime: str) -> int:
+    """ps elapsed time '[[dd-]hh:]mm:ss' -> seconds."""
+    days, _, rest = etime.rpartition("-")
+    secs = 0
+    for part in rest.split(":"):
+        secs = secs * 60 + int(part)
+    return secs + (int(days) * 86400 if days else 0)
+
+
+class _CommandWatch:
+    """A list of the Bash commands Claude Code is running, refreshed in the
+    background at most every PS_REFRESH_SEC while someone asks for it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._rows: list = []        # (Claude Code pid, start time) per command
+        self._taken = 0.0            # when the list was made
+        self._running = False
+
+    def started_after(self, pid: int, ts: float) -> bool:
+        """True if Claude Code `pid` started a Bash command after `ts`.
+        ps reports whole seconds, so a command must start a full second
+        after the prompt to count: one already running never does."""
+        self._refresh_soon()
+        with self._lock:
+            return self._taken > ts and any(p == pid and start >= ts + 1.0
+                                            for p, start in self._rows)
+
+    def _refresh_soon(self) -> None:
+        with self._lock:
+            if self._running or time.time() - self._taken < PS_REFRESH_SEC:
+                return
+            self._running = True
+        threading.Thread(target=self._refresh, daemon=True).start()
+
+    def _refresh(self) -> None:
+        now, rows = time.time(), []
+        try:
+            out = subprocess.run(["ps", "-A", "-o", "ppid=,etime=,command="],
+                                 capture_output=True, text=True, timeout=2).stdout
+            for line in out.splitlines():
+                parts = line.split(None, 2)
+                if len(parts) == 3 and BASH_TOOL_MARK in parts[2]:
+                    rows.append((int(parts[0]), now - _etime_seconds(parts[1])))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            rows = []
+        with self._lock:
+            self._rows, self._taken, self._running = rows, now, False
+
+
+_commands = _CommandWatch()
 
 
 def _effective_state(rec: dict, now: float) -> Optional[str]:
@@ -251,44 +351,59 @@ def _effective_state(rec: dict, now: float) -> Optional[str]:
     age = now - ts
     if age > ASKING_STALE_SEC:                       # long dead: skip the stat
         return None
+    pid = _session_pid(rec)
+    if pid is not None and not _pid_alive(pid):
+        return None                                  # Claude Code has quit or crashed
 
     # What the transcript tells us (all optional: older files may lack it).
-    tmtime, last_msg, interrupted = 0.0, None, False
+    tmtime, last_msg, last_user, interrupted = 0.0, None, None, False
     if rec["transcript"]:
         try:
             st = os.stat(rec["transcript"])
             tmtime = st.st_mtime
-            last_msg, interrupted = _transcript_tail(rec["transcript"], st)
+            last_msg, last_user, interrupted = _transcript_tail(rec["transcript"], st)
         except OSError:
             pass
-    reply_time = last_msg if last_msg is not None else tmtime
-    replied_after_event = reply_time > ts + ANSWER_GRACE_SEC
-    interrupted = interrupted and replied_after_event  # Esc pressed after this event
+    # An answer to a prompt always writes a user-type line (the tool result,
+    # or the interrupt text). Claude's own lines can keep streaming in after a
+    # prompt opens, so they never count as an answer.
+    answered = last_user is not None and last_user > ts + ANSWER_GRACE_SEC
+    interrupted = interrupted and answered           # Esc pressed after this event
     # Two kinds of "recent": any write at all keeps the session alive, but only
     # a real message (or an event) counts as work. Claude Code also appends
     # bookkeeping lines to an open, waiting session.
     last_activity = max(ts, tmtime)
-    last_work = max(ts, reply_time)
+    last_work = max(ts, last_msg if last_msg is not None else tmtime)
+    # Is the session still open? Beacon's own hook deletes the file on
+    # SessionEnd, so its files only need a long crash timeout. Files from
+    # older scripts are never deleted, so they get a shorter one.
+    has_event = bool(rec.get("event"))
+    stale_after = SESSION_STALE_SEC if has_event else LEGACY_STALE_SEC
 
     if state == "asking":
-        if not replied_after_event:
+        if not answered:
+            if pid is None:
+                # Nothing proves the session is still open: give it no longer
+                # than any other quiet session.
+                return "asking" if now - last_activity <= stale_after else None
+            if _commands.started_after(pid, ts):
+                return "working"                     # approved: the command runs
             return "asking"                          # still waiting for you
         state = "working"                            # answered: judge it as work
     if state == "working":
         if interrupted:
             eff = "idle"                             # Esc: no Stop event will come
         else:
-            limit = TOOL_RUNNING_SEC if rec.get("event") == "PreToolUse" else WORKING_QUIET_SEC
+            # A tool may run for minutes. Older-script files don't say which
+            # event wrote them, so they always get the long allowance.
+            tool_may_run = rec.get("event") == "PreToolUse" or not has_event
+            limit = TOOL_RUNNING_SEC if tool_may_run else WORKING_QUIET_SEC
             eff = "working" if now - last_work <= limit else "idle"
     elif state in ("done", "confused"):
         eff = state if age <= EVENT_STALE_SEC else "idle"
     else:
         eff = "idle"
 
-    # Is the session still open? Beacon's own hook deletes the file on
-    # SessionEnd, so its files only need a long crash timeout. Files from
-    # older scripts are never deleted, so they get a shorter one.
-    stale_after = SESSION_STALE_SEC if rec.get("event") else LEGACY_STALE_SEC
     if now - last_activity > stale_after:
         return None
     return eff
@@ -308,24 +423,8 @@ def _effective_states(now: float) -> Iterator[tuple]:
 
 
 def detect_state() -> str:
-    now = time.time()
-    effs = [e for e, _ in _effective_states(now)]
-    if not effs:
-        return "resting"
-    return max(effs, key=lambda s: _PRIORITY.get(s, 0))
-
-
-def winning_session() -> Optional[dict]:
-    now = time.time()
-    pairs = list(_effective_states(now))
-    if not pairs:
-        return None
-    win = max((e for e, _ in pairs), key=lambda s: _PRIORITY.get(s, 0))
-    best = max((r for e, r in pairs if e == win),
-               key=lambda r: float(r.get("ts", 0)))
-    best = dict(best)
-    best["effective_state"] = win
-    return best
+    """The overall state right now (a shorthand used by the tests)."""
+    return overall_state(live_sessions())
 
 
 def live_sessions(now: Optional[float] = None) -> list:
@@ -337,6 +436,13 @@ def live_sessions(now: Optional[float] = None) -> list:
         r["effective_state"] = eff
         recs.append(r)
     return sorted(recs, key=lambda r: r["_key"])
+
+
+def overall_state(fleet: list) -> str:
+    """The highest-priority state among present sessions; resting if none."""
+    if not fleet:
+        return "resting"
+    return max((r["effective_state"] for r in fleet), key=lambda s: _PRIORITY.get(s, 0))
 
 
 # ---------------------------------------------------------------------- focus
@@ -397,6 +503,25 @@ def _spawn(args) -> None:
         pass
 
 
+def _write_focus_request(data: dict) -> bool:
+    """Write focus_request.json atomically (temp file, then rename), so the
+    extension watching it never reads half a file."""
+    folder = os.path.dirname(FOCUS_REQUEST)
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, FOCUS_REQUEST)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return True
+    except OSError:
+        return False
+
+
 def focus_session(rec: dict) -> bool:
     """Bring the session's terminal to the front. Thread-safe; never raises."""
     if not rec:
@@ -408,16 +533,9 @@ def focus_session(rec: dict) -> bool:
     tty = (rec.get("tty") or "").strip()
     try:
         if term == "vscode":
-            wrote = False
-            try:
-                os.makedirs(os.path.dirname(FOCUS_REQUEST), exist_ok=True)
-                with open(FOCUS_REQUEST, "w") as f:
-                    json.dump({"cwd": cwd, "ppids": rec.get("ppids", ""),
-                               "session": str(rec.get("session", "")),
-                               "ts": time.time()}, f)
-                wrote = True
-            except Exception:
-                pass
+            wrote = _write_focus_request({"cwd": cwd, "ppids": rec.get("ppids", ""),
+                                          "session": str(rec.get("session", "")),
+                                          "ts": time.time()})
             if app_id:
                 _spawn(["open", "-b", app_id])
             return wrote or bool(app_id)
@@ -831,7 +949,11 @@ def lamp_and_beam(pal: dict, A: Anim) -> tuple:
     lamp_on *= 1 - 0.4 * pal["flick"] * (1 - A.flick_amt)   # confused holds dim
     beam_a = pal["beam_a"]
     if pal["flick"] > 0:
-        beam_a *= A.flick_amt * _lerp(1, flicker_at(A.t + 0.05), flick)
+        # In confused the beam stutters while the flicker is live, then goes
+        # out. Blend that in by how far the palette is into confused, so the
+        # beam fades back smoothly when confused ends.
+        confused_beam = A.flick_amt * _lerp(1, flicker_at(A.t + 0.05), flick)
+        beam_a *= _lerp(1.0, confused_beam, pal["flick"])
     return lamp_on, beam_a
 
 
@@ -886,13 +1008,24 @@ STATE_WORD = {"working": "working", "asking": "needs you", "idle": "idle",
               "done": "done", "confused": "error", "resting": "resting"}
 
 
-def marker_sessions(fleet: list) -> list:
-    """The sessions that get a marker: none below FLEET_MIN, at most
-    MAX_MARKERS, asking sessions never cut, in session-key order."""
+def marker_sessions(fleet: list, current=()) -> list:
+    """The sessions that get a marker, in session-key order: none below
+    FLEET_MIN, at most MAX_MARKERS. When some must be left out, keep first
+    the asking session that wins 6 o'clock, then other asking sessions, then
+    sessions that already have a marker (`current` keys), so a newcomer never
+    pushes an existing marker out."""
     if len(fleet) < FLEET_MIN:
         return []
-    asking_first = sorted(fleet, key=lambda r: r["effective_state"] != "asking")
-    return sorted(asking_first[:MAX_MARKERS], key=lambda r: r["_key"])
+    win = winning_asking(fleet)
+
+    def rank(r):
+        if r is win:
+            return 0
+        if r["effective_state"] == "asking":
+            return 1
+        return 2 if r["_key"] in current else 3
+    chosen = sorted(fleet, key=lambda r: (rank(r), r["_key"]))[:MAX_MARKERS]
+    return sorted(chosen, key=lambda r: r["_key"])
 
 
 def winning_asking(fleet: list) -> Optional[dict]:
@@ -946,8 +1079,9 @@ class MarkerRow:
              snap: bool = False) -> None:
         """Take the latest marker sessions (see marker_sessions).
 
-        A session that has started asking keeps its quiet look until the lens
-        itself commits to asking, so the marker and the lens arm together.
+        Until the lens itself commits to asking, an asking session's marker
+        keeps the look it had (a new one looks like working), so nothing on
+        the object changes before the lens does.
         """
         self.ask_key = ask_key if lens_asking else None
         keys = set()
@@ -955,10 +1089,10 @@ class MarkerRow:
             key = rec["_key"]
             keys.add(key)
             st = rec.get("effective_state", "idle")
-            if st == "asking" and not lens_asking:
-                st = "idle"
-            col, col_a, length = MARK_LOOK.get(st, MARK_LOOK["idle"])
             m = self.marks.get(key)
+            if st == "asking" and not lens_asking:
+                st = m.state if m is not None and m.state != "asking" else "working"
+            col, col_a, length = MARK_LOOK.get(st, MARK_LOOK["idle"])
             if m is None:
                 m = self.marks[key] = Marker(id=key, col=col, col_a=col_a, length=length)
             m.folder = rec.get("project") or "session"
@@ -1037,6 +1171,8 @@ def hit_marker(x: float, y: float, markers: list, sc: float = 1.0) -> Optional[s
         return None
     ang = math.atan2(dy, dx)
     for m in markers:
+        if not m.live:                           # fading out: its session has gone
+            continue
         d = math.atan2(sin(ang - m.ang), cos(ang - m.ang))
         if abs(d) <= MARK_HIT_HALF:
             return m.id
@@ -1054,16 +1190,16 @@ def press_target(x: float, y: float, markers: list, sc: float = 1.0) -> tuple:
     return None, None
 
 
-def lens_click_session(shown_state: str, fleet: list) -> Optional[dict]:
+def lens_click_session(fleet: list) -> Optional[dict]:
     """The session a click on the lens focuses, or None (do nothing).
 
-    The asking session if the lens shows asking; otherwise the only session,
-    if there is exactly one (the lens is that session). Otherwise nothing.
+    The asking session (the newest), even while the lens is still arming;
+    otherwise the only session, if there is exactly one (the lens is that
+    session). Otherwise nothing.
     """
-    if shown_state == "asking":
-        rec = winning_asking(fleet)
-        if rec is not None:
-            return rec
+    rec = winning_asking(fleet)
+    if rec is not None:
+        return rec
     if len(fleet) == 1:
         return fleet[0]
     return None
@@ -1315,7 +1451,7 @@ def _draw_reflection_strips(p: QPainter, pal: dict) -> None:
     alpha (fainter with depth). Cached; the per-frame wobble shifts strips."""
     R = R_GLASS
     hor = HOR * R
-    y, i = hor, 0
+    y = hor
     while y < hor + R * .5:
         p.save()
         p.setClipRect(QRectF(-R, y, 2 * R, 1.2))
@@ -1323,7 +1459,6 @@ def _draw_reflection_strips(p: QPainter, pal: dict) -> None:
         p.drawPath(TOWER_REFLECTION)
         p.restore()
         y += 1.8
-        i += 1
 
 
 def _strip_offset(i: int, sea_t: float) -> float:
@@ -1445,7 +1580,10 @@ def _draw_beam(p: QPainter, pal: dict, A: Anim, beam_a: float, k: float) -> None
     length is |sin(phi)| (foreshortening). phi = 0 points at you."""
     R = R_GLASS
     sx = sin(A.phi)
-    L = R * (0.7 if pal["fog_a"] > .5 else 2.1) * abs(sx) ** 0.85
+    # In fog the beam reaches less far; blend by how foggy the palette is,
+    # so a crossfade into or out of confused never makes the length jump.
+    reach = _lerp(2.1, 0.7, _clamp(pal["fog_a"] / PALETTES["confused"]["fog_a"]))
+    L = R * reach * abs(sx) ** 0.85
     aa = beam_a * (0.75 if cos(A.phi) < 0 else 1.0)    # a little dimmer behind the tower
     if L < 1 / k or aa <= 0.002:
         return
@@ -1480,6 +1618,13 @@ def _draw_beam(p: QPainter, pal: dict, A: Anim, beam_a: float, k: float) -> None
         m.setColorAt(.55, _col((0, 0, 0), .3))
         m.setColorAt(1, _col((0, 0, 0), 0))
         q.fillRect(QRectF(-R, -R, 2 * R, 2 * R), m)
+        # The cone's apex sits ~8 pt behind the lamp, so a thin sliver of it
+        # pokes out of the far side of the lantern. Fade the shaft in from
+        # inside the lantern (2 pt back, it is +-2.2 pt wide) to 1 pt ahead.
+        start = QLinearGradient(-direction * 2.0, 0, direction * 1.0, 0)
+        start.setColorAt(0, _col((0, 0, 0), 0))
+        start.setColorAt(1, _col((0, 0, 0), 1))
+        q.fillRect(QRectF(-R, -R, 2 * R, 2 * R), start)
     _light_layer(p, k, paint)
 
 
@@ -1730,8 +1875,8 @@ def render_scene(p: QPainter, pal: dict, A: Anim, markers=(),
     if name:
         _blit(p, _cached(("back", k_dev, res, name), R, k_res,
                          lambda q: _draw_back(q, pal), dither="colour"))
-    else:
-        _draw_back(p, pal)
+    else:                                      # mid-fade: dithered too, but every frame
+        _blit(p, _build_layer(R, k_now, lambda q: _draw_back(q, pal), dither="colour"))
     # 7. the beam when it points away from you: behind the tower, in the sky
     if cos(A.phi) < 0:
         p.save()
@@ -1825,8 +1970,10 @@ def middle_ellipsis(s: str, limit: int = LABEL_MAX_CHARS) -> str:
     return s[:(keep + 1) // 2] + "…" + s[len(s) - keep // 2:]
 
 
+@functools.lru_cache(maxsize=1)
 def _label_fonts() -> tuple:
-    """(folder font, state-word font): the system UI font, 11 pt."""
+    """(folder font, state-word font): the system UI font, 11 pt. Built once
+    (it looks through every installed font family) and then reused."""
     base = QFontDatabase.systemFont(QFontDatabase.GeneralFont)
     if base.family() not in QFontDatabase.families():
         base = QFont()
@@ -1839,10 +1986,16 @@ def _label_fonts() -> tuple:
     return bold, plain
 
 
-def label_width(folder: str, word: str) -> float:
+@functools.lru_cache(maxsize=1)
+def _label_metrics() -> tuple:
     bold, plain = _label_fonts()
-    return (2 * LABEL_PAD + QFontMetricsF(bold).horizontalAdvance(folder)
-            + LABEL_GAP + QFontMetricsF(plain).horizontalAdvance(word))
+    return QFontMetricsF(bold), QFontMetricsF(plain)
+
+
+def label_width(folder: str, word: str) -> float:
+    bold, plain = _label_metrics()
+    return (2 * LABEL_PAD + bold.horizontalAdvance(folder)
+            + LABEL_GAP + plain.horizontalAdvance(word))
 
 
 def render_label(p: QPainter, x0: float, y_mid: float, folder: str, word: str,
@@ -1852,7 +2005,7 @@ def render_label(p: QPainter, x0: float, y_mid: float, folder: str, word: str,
     if alpha < 0.01:
         return
     bold, plain = _label_fonts()
-    w1 = QFontMetricsF(bold).horizontalAdvance(folder)
+    w1 = _label_metrics()[0].horizontalAdvance(folder)
     width = label_width(folder, word)
     rect = QRectF(x0, y_mid - LABEL_H / 2, width, LABEL_H)
     capsule = QPainterPath()
@@ -1934,6 +2087,7 @@ class HoverLabel(QWidget):
 # --------------------------------------------------------------------- widget
 log = logging.getLogger("beacon")
 _pyobjc_warned = False
+_float_warned = False
 
 
 def _warn_no_pyobjc() -> None:
@@ -1944,6 +2098,14 @@ def _warn_no_pyobjc() -> None:
         log.warning("Beacon: pyobjc is not installed, so it cannot float above "
                     "full-screen apps or show on every Space. "
                     "Fix: pip install -r requirements.txt")
+
+
+def _warn_float_failed(e: Exception) -> None:
+    """This runs every 500 ms, so say it once, then stay quiet."""
+    global _float_warned
+    if not _float_warned:
+        _float_warned = True
+        log.warning("Beacon: could not float above all windows: %s", e)
 
 
 def _float_above_all(widget: QWidget) -> None:
@@ -1977,19 +2139,12 @@ def _float_above_all(widget: QWidget) -> None:
         nswindow.setHidesOnDeactivate_(False)
         nswindow.setCanHide_(False)
         nswindow.orderFrontRegardless()
-    except Exception:
-        pass
+    except Exception as e:                  # e.g. an AppKit API change
+        _warn_float_failed(e)
 
 
 CLICK_SLOP = 4.0              # pt of movement before a press becomes a drag
 HOVER_DWELL_S = 0.2
-
-
-def overall_state(fleet: list) -> str:
-    """The highest-priority state among present sessions; resting if none."""
-    if not fleet:
-        return "resting"
-    return max((r["effective_state"] for r in fleet), key=lambda s: _PRIORITY.get(s, 0))
 
 
 class Lens:
@@ -2001,7 +2156,8 @@ class Lens:
     """
 
     def __init__(self, state: str = "resting", fleet: list = ()):
-        self.fleet = list(fleet)              # present sessions (live mode)
+        self.raw_fleet = list(fleet)          # sessions as detection reads them
+        self.fleet = list(fleet)              # ...as the lens shows them (see _arm)
         if state == "asking":
             state = "idle"                    # asking always arms and enters
         self.shown = state                    # what the lens shows (asking only once armed)
@@ -2011,54 +2167,91 @@ class Lens:
         self.A = Anim()
         self.A.sc = self.A.sc_target = PALETTES[state]["scale"]
         self.row = MarkerRow()
-        self.arm_since: Optional[float] = None   # first poll that read asking
+        self.ask_since: dict = {}             # session key -> first poll that read it asking
+        self.last_look: dict = {r["_key"]: r["effective_state"] for r in fleet
+                                if r["effective_state"] != "asking"}
+        self.acked: dict = {}                 # session key -> ts of an asking you clicked
+        # questions already waiting when Beacon started: (session key, ts)
+        self.waiting_at_start = {(r["_key"], r["ts"]) for r in fleet
+                                 if r["effective_state"] == "asking"}
         self.last_ask_end = -1e9
         self.last_bell = -1e9
         self.play: Callable[[str], None] = lambda name: None
         self.on_state_change: Optional[Callable[[str], None]] = None
         self._sync_markers(snap=True)
 
-    def poll(self, want: str, fleet: list, now: float, arm: bool = True) -> bool:
-        """One detection poll. `want` is the overall state the data says;
-        arm=False (tour, forced) shows asking at once. Returns True if
+    def poll(self, fleet: list, now: float, forced: Optional[str] = None) -> bool:
+        """One detection poll with the live sessions. `forced` (tour, Force
+        state) shows that state at once, with no arming. Returns True if
         anything visible changed."""
-        self.fleet = list(fleet)
-        changed = False
-        if want == "asking" and self.shown != "asking":
-            # Asking shows only once three polls in a row (1.0 s) read it, so a
-            # prompt that resolves itself or is answered at once plays nothing.
-            if self.arm_since is None:
-                self.arm_since = now
-            if not arm or now - self.arm_since >= ARM_S - 0.05:
-                self.commit("asking", now)
-                changed = True
+        self.raw_fleet = list(fleet)
+        if forced is None:
+            self.fleet = self._arm(self.raw_fleet, now)
+            want = overall_state(self.fleet)
         else:
-            self.arm_since = None
-            if want != self.shown:
-                self.commit(want, now)
-                changed = True
+            self.fleet, want = list(fleet), forced
+        changed = False
+        if want != self.shown:
+            quiet = False
+            if want == "asking" and forced is None:
+                # A question that was already waiting when Beacon started
+                # gets a quiet entrance: no swing round and no bell.
+                win = winning_asking(self.fleet)
+                quiet = win is not None and (win["_key"], win["ts"]) in self.waiting_at_start
+            self.commit(want, now, quiet=quiet)
+            changed = True
         return self._sync_markers() or changed
+
+    def _arm(self, fleet: list, now: float) -> list:
+        """The sessions as the lens should show them.
+
+        A session counts as asking only after it has read asking for ARM_S
+        (three polls in a row), so a prompt that resolves itself or is
+        answered at once changes nothing on the object, its marker included.
+        Until then it keeps its previous look. Each session arms on its own,
+        so a second session's brief prompt can't turn the marker row either.
+
+        An asking you clicked (you are on your way to it) shows as working
+        until its session file changes.
+        """
+        shown, asking_now = [], set()
+        for rec in fleet:
+            key, st = rec["_key"], rec["effective_state"]
+            if st == "asking" and self.acked.get(key) == rec["ts"]:
+                st = "working"
+            if st == "asking":
+                asking_now.add(key)
+                since = self.ask_since.setdefault(key, now)
+                if now - since < ARM_S - 0.05:          # 0.05: poll timing jitter
+                    st = self.last_look.get(key, "working")
+            else:
+                self.last_look[key] = st
+            shown.append(rec if st == rec["effective_state"] else {**rec, "effective_state": st})
+        keys = {r["_key"] for r in fleet}
+        self.ask_since = {k: t for k, t in self.ask_since.items() if k in asking_now}
+        self.last_look = {k: st for k, st in self.last_look.items() if k in keys}
+        self.acked = {r["_key"]: r["ts"] for r in fleet if self.acked.get(r["_key"]) == r["ts"]}
+        return shown
 
     def _sync_markers(self, snap: bool = False) -> bool:
         win = winning_asking(self.fleet)
         before = [(k, m.state, m.live) for k, m in self.row.marks.items()]
-        self.row.sync(marker_sessions(self.fleet), self.shown == "asking",
+        self.row.sync(marker_sessions(self.fleet, self.row.order), self.shown == "asking",
                       win["_key"] if win else None, snap=snap)
         return before != [(k, m.state, m.live) for k, m in self.row.marks.items()]
 
-    def commit(self, state: str, now: float) -> None:
+    def commit(self, state: str, now: float, quiet: bool = False) -> None:
         """Change what the lens shows: start the crossfade, and for asking
         decide between a full entrance and a quiet one."""
         if self.shown == "asking":
             self.last_ask_end = now
         if state == "asking":
-            self.A.quiet = now - self.last_ask_end < REASK_QUIET_S
+            self.A.quiet = quiet or now - self.last_ask_end < REASK_QUIET_S
             if not self.A.quiet:
                 self.A.sc_v += 0.9                # the object leans toward you once
         self._from_pal = self.pal                 # fade from wherever the blend is
         self.fade_secs = 0.0
         self.shown = state
-        self.arm_since = None
         if state == "done":
             self.play("chime")
         if self.on_state_change:
@@ -2084,13 +2277,22 @@ class Lens:
         return frame_rate(self.shown, self.fade_secs, self.A, busy or self.row.busy())
 
     def click_session(self, kind: Optional[str], key: Optional[str]) -> Optional[dict]:
-        """The session record a click focuses, or None (do nothing)."""
+        """The session record a click focuses, or None (do nothing).
+
+        Clicking a session that is asking also acknowledges it: you are on
+        your way, so the lens stops calling for it (see _arm). Beacon can't
+        see you approve a prompt, so this is how it learns early.
+        """
+        rec = None
         if kind == "marker":
             m = self.row.marks.get(key)
-            return m.rec if m else None
-        if kind == "lens":
-            return lens_click_session(self.shown, self.fleet)
-        return None
+            if m is not None and m.live:          # never a session that has gone
+                rec = next((r for r in self.raw_fleet if r["_key"] == key), m.rec)
+        elif kind == "lens":
+            rec = lens_click_session(self.raw_fleet)
+        if rec is not None and rec.get("effective_state") == "asking":
+            self.acked[rec["_key"]] = rec["ts"]
+        return rec
 
 
 class Beacon(QWidget):
@@ -2218,14 +2420,12 @@ class Beacon(QWidget):
             if now >= self._tour_next:
                 self._tour_i = (self._tour_i + 1) % len(STATES) if self._tour_next else 0
                 self._tour_next = now + 6.0
-            want, fleet = STATES[self._tour_i], []
+            forced, fleet = STATES[self._tour_i], []
         elif self._forced:
-            want, fleet = self._forced, []
-        else:
-            fleet = live_sessions(now)
-            want = overall_state(fleet)
-        live = not (self._tour or self._forced)
-        if self.lens.poll(want, fleet, now, arm=live):
+            forced, fleet = self._forced, []
+        else:                                     # live: the lens arms asking itself
+            forced, fleet = None, live_sessions(now)
+        if self.lens.poll(fleet, now, forced):
             self._kick()
 
     # ----- frames
@@ -2275,7 +2475,7 @@ class Beacon(QWidget):
 
     def _place_label(self):
         m = self.lens.row.marks.get(self._hover_id) if self._hover_id else None
-        if m is None or self._hover_a < 0.01 or self._dragging:
+        if m is None or not m.live or self._hover_a < 0.01 or self._dragging:
             if self.label.isVisible():
                 self.label.hide()
             return
@@ -2343,6 +2543,7 @@ class Beacon(QWidget):
         rec = self.lens.click_session(kind, key)
         if rec:                                   # otherwise: nothing at all
             threading.Thread(target=focus_session, args=(rec,), daemon=True).start()
+            self._poll()                          # an acknowledged asking stops now
 
     def leaveEvent(self, ev):
         self._set_pointer(None)

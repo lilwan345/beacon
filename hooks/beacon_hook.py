@@ -8,11 +8,10 @@ It writes ~/.ai-desktop-toy/sessions/<session_id>.json:
      "transcript": "/path/to/transcript.jsonl", "cwd": "/Users/me/shop",
      "term": "iTerm.app", "iterm_id": "...", "tty": "/dev/ttys003",
      "app_id": "com.googlecode.iterm2",
-     "event": "PermissionRequest", "project": "shop",
-     "reason": "Bash: npm run build"}
+     "event": "PermissionRequest", "project": "shop", "pid": 4242}
 
 The terminal fields let a click on Beacon jump back to the right window.
-"event", "project" and "reason" were added later. The folder is shared with
+"event", "project" and "pid" were added later. The folder is shared with
 other tools, so fields are only ever added, never renamed or removed, and
 Beacon still reads files that lack the new ones.
 
@@ -20,9 +19,11 @@ Beacon still reads files that lack the new ones.
              Beacon the file comes from this hook, which deletes it on
              SessionEnd (so an open but quiet session can safely stay "idle").
     project  the folder name of cwd, e.g. "shop".
-    reason   a short single line saying what Claude is waiting for, when the
-             event tells us: the tool or command needing permission, or the
-             first line of Claude's question. Empty otherwise.
+    pid      the Claude Code process. If it is gone, the session is closed,
+             even when SessionEnd never ran (a closed window, a crash).
+             Left out if it could not be found.
+
+Nothing from the conversation (commands, questions, errors) is written.
 
 Strictly side-effect free for Claude: stdlib only, prints nothing, always
 exits 0, and never raises (a broken hook must not get in Claude's way).
@@ -62,7 +63,6 @@ EVENT_STATE = {
 QUESTION_TOOLS = {"AskUserQuestion"}          # Claude asking you something
 ASKING_NOTIFICATIONS = {"permission_prompt", "elicitation_dialog",
                         "elicitation_url_dialog", "agent_needs_input"}
-REASON_MAX = 80                                # characters, ellipsis included
 
 
 def state_for(event: dict) -> str | None:
@@ -80,58 +80,43 @@ def state_for(event: dict) -> str | None:
     return EVENT_STATE.get(name)
 
 
-def _one_line(text, limit: int = REASON_MAX) -> str:
-    """The first non-blank line of text, cut to `limit` characters."""
-    line = next((ln.strip() for ln in str(text).splitlines() if ln.strip()), "")
-    return line if len(line) <= limit else line[:limit - 1].rstrip() + "\u2026"  # "\u2026"
-
-
-def _first_question(tool_input: dict) -> str:
-    """AskUserQuestion's input is {"questions": [{"question": ...}, ...]}."""
-    questions = tool_input.get("questions")
-    if isinstance(questions, list) and questions and isinstance(questions[0], dict):
-        return str(questions[0].get("question") or "")
-    return str(tool_input.get("question") or "")
-
-
-def _describe_tool(tool: str, tool_input: dict) -> str:
-    """'Bash: npm run build', 'Edit: beacon.py', or just the tool name."""
-    detail = tool_input.get("command") or tool_input.get("url") or ""
-    path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-    if not detail and path:
-        detail = os.path.basename(str(path))   # a full path is too long to read
-    detail = _one_line(detail) if detail else ""
-    return f"{tool}: {detail}" if tool and detail else (tool or detail)
-
-
-def reason_for(event: dict) -> str:
-    """A short line saying what Claude is waiting for, or "" if we can't tell.
-
-    Only events that mean "Claude needs you" (or an error) get a reason; plain
-    work events don't need one.
-    """
-    name = event.get("hook_event_name", "")
-    tool = str(event.get("tool_name") or "")
-    tool_input = event.get("tool_input")
-    if not isinstance(tool_input, dict):
-        tool_input = {}
-    if tool in QUESTION_TOOLS and name in ("PreToolUse", "PermissionRequest"):
-        return _one_line(_first_question(tool_input))
-    if name == "PermissionRequest":
-        return _one_line(_describe_tool(tool, tool_input))
-    if name in ("Notification", "StopFailure"):
-        for key in ("message", "error"):
-            value = event.get(key)
-            if isinstance(value, dict):        # e.g. {"error": {"message": ...}}
-                value = value.get("message")
-            if isinstance(value, str) and value.strip():
-                return _one_line(value)
-    return ""
-
-
 def project_for(cwd: str) -> str:
     """The folder name of the working directory: '/Users/me/shop' -> 'shop'."""
     return os.path.basename(str(cwd).rstrip("/")) if cwd else ""
+
+
+SHELLS = {"sh", "bash", "zsh", "dash", "fish"}
+
+
+def _parent_and_name(pid: int) -> tuple:
+    """(parent pid, command name) of a process, or (0, "") if unknown."""
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=1).stdout.split(None, 1)
+    except (OSError, subprocess.SubprocessError):
+        return 0, ""
+    if len(out) < 2:
+        return 0, ""
+    return int(out[0]), out[1].strip()
+
+
+def claude_pid() -> int:
+    """The Claude Code process that ran this hook, or 0 if not found.
+
+    Claude Code may start a hook through a shell, so shells between this
+    script and it are skipped. Usually this costs one `ps` call.
+    """
+    pid = os.getppid()
+    for _ in range(3):
+        if pid <= 1:
+            return 0
+        parent, name = _parent_and_name(pid)
+        if not name:
+            return 0
+        if os.path.basename(name).lstrip("-") not in SHELLS:
+            return pid
+        pid = parent
+    return 0
 
 
 def _tty() -> str:
@@ -183,8 +168,10 @@ def handle(event: dict, sessions_dir: Path = SESSIONS_DIR) -> None:
            "cwd": cwd, **terminal_info(),
            # added fields (older readers simply ignore them)
            "event": event.get("hook_event_name", ""),
-           "project": project_for(cwd),
-           "reason": reason_for(event)}
+           "project": project_for(cwd)}
+    pid = claude_pid()
+    if pid:
+        rec["pid"] = pid
     sessions_dir.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=sessions_dir, suffix=".tmp")
     try:

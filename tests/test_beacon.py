@@ -46,6 +46,24 @@ def _msg(kind, age, text="hi"):
 INTERRUPT = "[Request interrupted by user]"
 
 
+class FakeCommands:
+    """Stands in for B._commands: says which (pid, ts) prompts have an
+    approved command running."""
+    def __init__(self):
+        self.running = set()
+
+    def started_after(self, pid, ts):
+        return (pid, ts) in self.running
+
+
+def _dead_pid() -> int:
+    """The pid of a process that has just exited."""
+    import subprocess
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
 @pytest.fixture
 def sessions(tmp_path, monkeypatch):
     """write(name, state, ...) creates a session file in a temporary folder.
@@ -60,6 +78,7 @@ def sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "SESSIONS_DIR", d)
     monkeypatch.setattr(B, "_record_cache", {})
     monkeypatch.setattr(B, "_tail_cache", {})
+    monkeypatch.setattr(B, "_commands", FakeCommands())   # no real `ps` in tests
 
     def write(name, state, age=0.0, transcript=None, transcript_age=0.0, **extra):
         rec = {"state": state, "ts": time.time() - age, "session": name, **extra}
@@ -89,7 +108,7 @@ def test_priority_asking_beats_working(sessions):
     sessions("a", "working")
     sessions("b", "asking")
     assert B.detect_state() == "asking"
-    assert B.winning_session()["_key"] == "b"
+    assert B.winning_asking(B.live_sessions())["_key"] == "b"
 
 
 # --- resting means "no live session"; an open, quiet session is idle
@@ -172,7 +191,10 @@ def test_working_goes_idle_when_everything_is_quiet(sessions):
 
 
 def test_working_older_script_without_transcript_goes_idle_when_quiet(sessions):
-    sessions("a", "working", age=B.WORKING_QUIET_SEC + 5)
+    # older files don't say whether a tool is running, so they get the long window
+    sessions("a", "working", age=B.WORKING_QUIET_SEC + 80)
+    assert B.detect_state() == "working"
+    sessions("a", "working", age=B.TOOL_RUNNING_SEC + 5)
     assert B.detect_state() == "idle"
 
 
@@ -231,6 +253,71 @@ def test_old_asking_is_dropped_after_a_day(sessions):
     assert B.detect_state() == "resting"
 
 
+
+def test_asking_from_a_closed_session_is_dropped(sessions):
+    # Claude Code quit or crashed while a prompt was open (no SessionEnd)
+    sessions("a", "asking", age=20 * 3600, event="PermissionRequest", pid=_dead_pid())
+    sessions("b", "asking", age=5 * 3600, ppids=f"{_dead_pid()},1")   # older script
+    assert B.detect_state() == "resting"
+
+
+def test_asking_in_a_running_session_waits_for_you(sessions):
+    sessions("a", "asking", age=5 * 3600, event="PermissionRequest", pid=os.getpid())
+    assert B.detect_state() == "asking"
+
+
+def test_asking_without_a_pid_gets_the_open_session_timeout(sessions):
+    sessions("a", "asking", age=B.LEGACY_STALE_SEC + 1)              # older script
+    assert B.detect_state() == "resting"
+    sessions("a", "asking", age=B.SESSION_STALE_SEC + 1, event="PermissionRequest")
+    assert B.detect_state() == "resting"
+
+
+def test_a_closed_session_of_any_state_is_gone(sessions):
+    sessions("a", "idle", event="SessionStart", pid=_dead_pid())
+    assert B.detect_state() == "resting"
+
+
+def test_claudes_own_lines_are_not_an_answer(sessions):
+    # tool_use lines of the same message keep streaming in after the prompt
+    sessions("a", "asking", age=10, event="PermissionRequest",
+             transcript=[_msg("user", 30), _msg("assistant", 2)], transcript_age=2)
+    assert B.detect_state() == "asking"
+
+
+def test_a_huge_last_line_does_not_cancel_asking(sessions):
+    # a 70 KB tool_use line (e.g. Write of a big file) fills the whole tail
+    big = _msg("assistant", 5, "x" * 70000)
+    sessions("a", "asking", age=3, event="PermissionRequest",
+             transcript=[big, {"type": "mode", "mode": "normal"}], transcript_age=1)
+    assert B.detect_state() == "asking"
+
+
+def test_an_approved_command_ends_asking(sessions):
+    pid = os.getpid()
+    sessions("a", "asking", age=40, event="PermissionRequest", pid=pid)
+    assert B.detect_state() == "asking"
+    [rec] = B.live_sessions()
+    B._commands.running.add((pid, rec["ts"]))       # you approved; the command runs
+    assert B.detect_state() == "working"
+
+
+def test_command_watch_reads_ps(monkeypatch):
+    import subprocess
+    now = time.time()
+    out = ("  4242     00:03 /bin/zsh -c source /u/.claude/shell-snapshots/s.sh && eval 'npm test'\n"
+           "  4242   1:02:00 /bin/zsh -c source /u/.claude/shell-snapshots/s.sh && eval 'old'\n"
+           "  4242     00:03 /bin/sh -c python3 hook.py\n")
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ""))
+    watch = B._CommandWatch()
+    watch._refresh()                                 # what the thread does
+    assert watch.started_after(4242, now - 20)       # started 3 s ago, prompt 20 s ago
+    assert not watch.started_after(4242, now - 3.5)  # within a second of the prompt
+    assert not watch.started_after(999, now - 20)    # another session's command
+    assert B._etime_seconds("01-02:03:04") == 93784 and B._etime_seconds("05:06") == 306
+
+
 def test_question_and_permission_become_asking_through_the_real_hook(sessions):
     for sid, ev in (("q", {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
                            "tool_input": {"questions": [{"question": "Ship it?"}]}}),
@@ -239,8 +326,7 @@ def test_question_and_permission_become_asking_through_the_real_hook(sessions):
         hook.handle({"session_id": sid, **ev}, B.SESSIONS_DIR)
     recs = {r["_key"]: r for r in B.live_sessions()}
     assert recs["q"]["effective_state"] == recs["p"]["effective_state"] == "asking"
-    assert recs["q"]["reason"] == "Ship it?"
-    assert recs["p"]["reason"] == "Bash: rm -rf build"
+    assert "reason" not in recs["p"]                 # no command text on disk
 
 
 def test_idle_reminder_never_becomes_asking(sessions):
@@ -274,14 +360,14 @@ def test_files_that_are_not_session_records_are_ignored(sessions, content):
 
 def test_older_script_record_with_extra_fields_is_read(sessions):
     # shape written by the older write_state.sh: int ts, extra fields, no
-    # "event" / "project" / "reason"
+    # "event" / "project" / "pid"
     rec = {"state": "working", "ts": int(time.time()), "work_started": 1,
            "session": "old", "transcript": "", "cwd": "/Users/me/shop",
            "term": "vscode", "app_id": "x", "iterm_id": "", "tty": "", "ppids": "1,2"}
     (B.SESSIONS_DIR / "old.json").write_text(json.dumps(rec))
     [r] = B.live_sessions()
     assert r["effective_state"] == "working"
-    assert r["project"] == "shop" and r["reason"] == ""
+    assert r["project"] == "shop"
     assert r["ppids"] == "1,2"                       # extra fields pass through
 
 
@@ -395,7 +481,7 @@ def test_marker_positions_match_the_spec_table():
 def test_asking_marker_waits_for_the_lens_to_arm():
     row = _settled_row(_fleet("working", "asking", "working"), lens_asking=False)
     m = row.marks["s1"]
-    assert m.state == "idle" and m.col == pytest.approx(B.QUIET, abs=0.5)
+    assert m.state == "working" and m.col == pytest.approx(B.WHITE, abs=0.5)
     assert _theta_deg(m) == pytest.approx(0)                # row is centred anyway (n=3)
 
 
@@ -478,11 +564,10 @@ def test_lens_click_model():
     two = _fleet("working", "idle")
     asking = _fleet("working", "asking", "asking")
     asking[1]["ts"] = 50.0
-    assert B.lens_click_session("asking", asking)["_key"] == "s1"   # newest asking
-    assert B.lens_click_session("working", one)["_key"] == "s0"     # the only session
-    assert B.lens_click_session("working", two) is None             # nothing surprising
-    assert B.lens_click_session("resting", []) is None
-    assert B.lens_click_session("asking", two) is None              # forced asking, no data
+    assert B.lens_click_session(asking)["_key"] == "s1"   # newest asking
+    assert B.lens_click_session(one)["_key"] == "s0"      # the only session
+    assert B.lens_click_session(two) is None              # nothing surprising
+    assert B.lens_click_session([]) is None
 
 
 def test_click_on_a_marker_focuses_that_session_even_when_nothing_asks():
@@ -501,12 +586,12 @@ def test_label_text():
 
 
 # ------------------------------------------------- the asking entrance, sound
-def _run(lens, secs, now, dt=1 / 60, polls=None):
-    """Advance the lens `secs` seconds; polls = (want, fleet) every 0.5 s."""
+def _run(lens, secs, now, dt=1 / 60, fleet=None):
+    """Advance the lens `secs` seconds, polling `fleet` every 0.5 s if given."""
     t, next_poll = 0.0, 0.0
     while t < secs - 1e-9:
-        if polls and t >= next_poll - 1e-9:
-            lens.poll(polls[0], polls[1], now + t)
+        if fleet is not None and t >= next_poll - 1e-9:
+            lens.poll(fleet, now + t)
             next_poll += B.POLL_S
         lens.tick(dt, now + t)
         t += dt
@@ -518,9 +603,9 @@ def test_asking_arms_for_a_second_then_rings_once_when_the_beam_faces_you():
     lens = B.Lens("working", _fleet("working", "working"))
     lens.play = played.append
     fleet = _fleet("working", "asking")
-    now = _run(lens, 1.0, 1000.0, polls=("asking", fleet))   # polls at 0 and 0.5 s
-    assert lens.shown == "working" and lens.row.marks["s1"].state == "idle"
-    now = _run(lens, 0.2, now, polls=("asking", fleet))      # third poll at 1.0 s
+    now = _run(lens, 1.0, 1000.0, fleet=fleet)   # polls at 0 and 0.5 s
+    assert lens.shown == "working" and lens.row.marks["s1"].state == "working"
+    now = _run(lens, 0.2, now, fleet=fleet)      # third poll at 1.0 s
     assert lens.shown == "asking"
     assert not played                                         # not yet facing you
     now = _run(lens, 3.0, now)
@@ -536,8 +621,8 @@ def test_a_prompt_answered_within_a_second_plays_nothing():
     played = []
     lens = B.Lens("working", _fleet("working"))
     lens.play = played.append
-    now = _run(lens, 0.6, 1000.0, polls=("asking", _fleet("asking")))
-    _run(lens, 3.0, now, polls=("working", _fleet("working")))
+    now = _run(lens, 0.6, 1000.0, fleet=_fleet("asking"))
+    _run(lens, 3.0, now, fleet=_fleet("working"))
     assert lens.shown == "working" and played == []
 
 
@@ -589,6 +674,115 @@ def test_full_entrance_springs_the_object_once():
         lens.tick(1 / 60, 1000.0)
         peak = max(peak, lens.A.sc)
     assert 1.05 < peak < 1.065
+
+
+
+def test_a_short_prompt_never_changes_the_marker():
+    lens = B.Lens("working", _fleet("working", "working"))
+    now = _run(lens, 2.0, 1000.0, fleet=_fleet("working", "working"))
+    before = (lens.row.marks["s1"].tgt_length, lens.row.marks["s1"].tgt_col)
+    now = _run(lens, 0.7, now, fleet=_fleet("working", "asking"))   # resolves itself
+    assert (lens.row.marks["s1"].tgt_length, lens.row.marks["s1"].tgt_col) == before
+    _run(lens, 1.0, now, fleet=_fleet("working", "working"))
+    m = lens.row.marks["s1"]
+    assert lens.shown == "working" and m.length == pytest.approx(6.5, abs=0.01)
+
+
+def test_each_session_arms_on_its_own():
+    """A second session's brief prompt must not turn the marker row."""
+    states = ["working"] * 5
+    states[1] = "asking"
+    lens = B.Lens("working", _fleet(*["working"] * 5))
+    now = _run(lens, 4.0, 1000.0, fleet=_fleet(*states))
+    assert lens.shown == "asking" and lens.row.ask_key == "s1"
+    blip = _fleet(*states)
+    blip[3]["effective_state"], blip[3]["ts"] = "asking", 99.0      # newer asking
+    now = _run(lens, 0.6, now, fleet=blip)
+    assert lens.row.ask_key == "s1" and lens.row.marks["s3"].state == "working"
+    _run(lens, 2.0, now, fleet=_fleet(*states))
+    assert _theta_deg(lens.row.marks["s1"]) == pytest.approx(0, abs=0.01)
+
+
+def test_a_second_asking_that_lasts_takes_six_oclock():
+    states = ["working", "asking", "working", "asking"]
+    first = _fleet(*states[:3] + ["working"])
+    lens = B.Lens("working", first)
+    now = _run(lens, 3.0, 1000.0, fleet=first)
+    both = _fleet(*states)
+    both[3]["ts"] = 99.0
+    _run(lens, 3.0, now, fleet=both)
+    assert lens.row.ask_key == "s3"
+
+
+def test_a_fading_marker_cannot_be_clicked():
+    lens = B.Lens("working", _fleet("working", "working", "working"))
+    _run(lens, 2.0, 1000.0, fleet=_fleet("working", "working", "working"))
+    _run(lens, 0.3, 1002.0, fleet=_fleet("working", "working"))     # s2 closed
+    m = lens.row.marks["s2"]
+    assert 0 < m.a < 1 and not m.live
+    assert lens.click_session("marker", "s2") is None
+    x, y = B.marker_pos(m.ang)
+    assert B.hit_marker(x, y, lens.row.visible()) is None
+
+
+def test_lens_click_reaches_an_asking_session_while_arming():
+    lens = B.Lens("working", _fleet("working", "working"))
+    _run(lens, 0.4, 1000.0, fleet=_fleet("working", "asking"))
+    assert lens.shown == "working"
+    assert lens.click_session("lens", None)["_key"] == "s1"
+
+
+def test_clicking_an_asking_session_acknowledges_it():
+    fleet = _fleet("working", "asking")
+    lens = B.Lens("working", _fleet("working", "working"))
+    now = _run(lens, 3.0, 1000.0, fleet=fleet)
+    assert lens.shown == "asking"
+    assert lens.click_session("marker", "s1")["_key"] == "s1"
+    now = _run(lens, 1.0, now, fleet=fleet)          # same file: you are on your way
+    assert lens.shown == "working"
+    again = _fleet("working", "asking")
+    again[1]["ts"] = 50.0                            # a new prompt: a new file write
+    _run(lens, 3.0, now, fleet=again)
+    assert lens.shown == "asking"
+
+
+def test_a_question_already_waiting_at_start_is_quiet():
+    played = []
+    old = _fleet("asking")
+    old[0]["ts"] = 500.0                             # long before Beacon started
+    lens = B.Lens("asking", old)
+    lens.play = played.append
+    _run(lens, 4.0, 1000.0, fleet=old)
+    assert lens.shown == "asking" and lens.A.quiet and played == []
+
+
+def test_marker_cap_keeps_existing_markers_and_the_winner():
+    fleet = _fleet(*["working"] * 5)
+    shown = B.marker_sessions(fleet)
+    newcomer = {"_key": "a0", "project": "new", "effective_state": "working", "ts": 9.0}
+    keys = [r["_key"] for r in B.marker_sessions(fleet + [newcomer], [r["_key"] for r in shown])]
+    assert keys == [r["_key"] for r in shown]        # the newcomer waits
+    many = _fleet(*["asking"] * 7)
+    many[6]["ts"] = 99.0
+    assert "s6" in [r["_key"] for r in B.marker_sessions(many)]   # the winner is never cut
+
+
+def test_leaving_confused_fades_the_beam_back_smoothly():
+    lens = B.Lens("idle", [])
+    lens.commit("confused", 1000.0)
+    _run(lens, 4.0, 1000.0)
+    for target in ("working", "asking"):
+        lens2 = B.Lens("idle", [])
+        lens2.commit("confused", 1000.0)
+        _run(lens2, 4.0, 1000.0)
+        lens2.commit(target, 1004.0)
+        prev = B.lamp_and_beam(lens2.pal, lens2.A)[1]
+        for _ in range(100):
+            lens2.tick(1 / 60, 1004.0)
+            beam = B.lamp_and_beam(lens2.pal, lens2.A)[1]
+            assert abs(beam - prev) < 0.05, target
+            prev = beam
+        assert beam > 0.5, target
 
 
 def test_idle_and_resting_stop_drawing():
@@ -754,6 +948,25 @@ def test_held_asking_is_neutral_outside_the_light(qapp):
         assert r - b <= 6, (x, y, r, g, b)
 
 
+
+def test_no_beam_needle_behind_the_lantern(qapp):
+    """The beam starts at the lamp: no bright line pokes out of the far side
+    of the lantern. Behind the lamp, its row must be no brighter than the
+    rows 2 pt above and below it (the beam's soft sky haze is even there)."""
+    k = 3.0
+    w, data = _render("working", k, bg=(30, 30, 30))   # held working: beam points right
+
+    def red(x, y):
+        return data[(round(y * k) * w + round(x * k)) * 4 + 2]
+    lamp_y = B.CY + B.LAMP_Y * B.R_GLASS
+    worst = 0
+    for i in range(20):
+        x = B.CX - 9 + i * 0.3                           # 9 pt .. 3.3 pt behind the lamp
+        around = min(red(x, lamp_y - 2), red(x, lamp_y + 2))
+        for dy in (-0.5, 0, 0.5):
+            worst = max(worst, red(x, lamp_y + dy) - around)
+    assert worst <= 4
+
 def _load_tool(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / "tools" / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
@@ -799,49 +1012,30 @@ def test_hook_writes_and_session_end_removes(tmp_path):
     assert not (tmp_path / "abc.json").exists()
 
 
-def test_hook_adds_event_project_and_reason_without_dropping_fields(tmp_path):
+def test_hook_adds_event_project_and_pid_without_dropping_fields(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "claude_pid", lambda: 4242)
     ev = {"session_id": "abc", "hook_event_name": "PermissionRequest",
-          "tool_name": "Bash", "tool_input": {"command": "npm run build\necho hi"},
+          "tool_name": "Bash", "tool_input": {"command": "curl -H 'Authorization: x'"},
           "transcript_path": "/t.jsonl", "cwd": "/Users/me/shop/"}
     hook.handle(ev, tmp_path)
-    rec = json.loads((tmp_path / "abc.json").read_text())
+    raw = (tmp_path / "abc.json").read_text()
+    rec = json.loads(raw)
     # every field the older format had is still there, under the same name
     for key in ("state", "ts", "session", "transcript", "cwd", "term", "app_id"):
         assert key in rec
     assert rec["event"] == "PermissionRequest"
     assert rec["project"] == "shop"
-    assert rec["reason"] == "Bash: npm run build"
+    assert rec["pid"] == 4242
+    assert "curl" not in raw and "reason" not in rec      # no command text on disk
 
 
-@pytest.mark.parametrize("event,expected", [
-    ({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
-      "tool_input": {"questions": [{"question": "Which colour?\nPick one.",
-                                    "header": "Colour", "options": []}]}},
-     "Which colour?"),
-    ({"hook_event_name": "PermissionRequest", "tool_name": "Edit",
-      "tool_input": {"file_path": "/a/very/long/path/beacon.py"}}, "Edit: beacon.py"),
-    ({"hook_event_name": "PermissionRequest", "tool_name": "WebFetch",
-      "tool_input": {"url": "https://example.com"}}, "WebFetch: https://example.com"),
-    ({"hook_event_name": "PermissionRequest", "tool_name": "mcp__x__y",
-      "tool_input": {}}, "mcp__x__y"),
-    ({"hook_event_name": "Notification", "notification_type": "permission_prompt",
-      "message": "Claude needs your permission to use Bash"},
-     "Claude needs your permission to use Bash"),
-    ({"hook_event_name": "StopFailure", "error": {"message": "rate limited"}}, "rate limited"),
-    ({"hook_event_name": "PreToolUse", "tool_name": "Bash",
-      "tool_input": {"command": "ls"}}, ""),            # plain work: no reason
-    ({"hook_event_name": "PermissionRequest", "tool_input": "not a dict"}, ""),
-])
-def test_hook_reason(event, expected):
-    assert hook.reason_for(event) == expected
-
-
-def test_hook_reason_is_one_short_line():
-    ev = {"hook_event_name": "PermissionRequest", "tool_name": "Bash",
-          "tool_input": {"command": "x" * 300}}
-    reason = hook.reason_for(ev)
-    assert len(reason) == hook.REASON_MAX and reason.endswith("…")
-    assert "\n" not in reason
+def test_hook_claude_pid_skips_shells(monkeypatch):
+    tree = {100: (90, "/bin/sh"), 90: (80, "-zsh"), 80: (1, "claude")}
+    monkeypatch.setattr(hook.os, "getppid", lambda: 100)
+    monkeypatch.setattr(hook, "_parent_and_name", lambda pid: tree.get(pid, (0, "")))
+    assert hook.claude_pid() == 80
+    tree[80] = (1, "bash")                                 # only shells: unknown
+    assert hook.claude_pid() == 0
 
 
 def test_hook_project_for():

@@ -93,9 +93,9 @@ def main() -> None:
             print("Other hooks already write ~/.ai-desktop-toy/sessions/, which Beacon reads:")
             print("  " + others[0])
             print("Beacon can read their files, but without SessionStart/End, questions as")
-            print("'asking' or reasons (see docs/STATE_RULES.md). Nothing changed. Use --force")
-            print("to add Beacon's hook too; remove the other hooks first, or both will")
-            print("write the same file.")
+            print("'asking' or Beacon's own pid field (see docs/STATE_RULES.md).")
+            print("Nothing changed. Use --force to add Beacon's hook too; remove the other")
+            print("hooks first, or both will write the same file.")
             return
         n = install(settings)
         msg = f"registered {HOOK.name} for {n} events"
