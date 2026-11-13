@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Render Beacon's six states to high-res PNGs for the README.
+"""Render Beacon's states to PNGs for the README and for design review.
 
-Offscreen, deterministic, no GUI: imports Beacon's own `render_scene`, drives
-each state's animation to a flattering frame, supersamples, and writes:
+Offscreen and deterministic: it imports Beacon's own `render_scene` (and the
+window-free `Lens` for the asking sequence), so what you see here is exactly
+what the app draws. Every image is written twice: name.png at 1x and
+name@2x.png at 2x device pixels.
 
-    assets/states.png   a labeled 3x2 grid of all six states (README hero)
-    assets/asking.png   the signature "beam turns to you" moment, full size
-    assets/fleet.png    three sessions at once: one boat each, the asking one up front
+    assets/state-<state>.png  each state's held look at real size (150 x 150 pt,
+                          transparent background, so it sits on any page)
+    assets/states.png     all six states, 2x zoom, labelled (README hero)
+    assets/asking.png     the asking moment at 3x zoom
+    assets/fleet.png      three sessions, one asking, with the hover label
+
+    ../beacon-redesign/final/qt-shots/   the same frames over a dark terminal,
+                          a white document and a busy wallpaper, plus the
+                          asking sequence and the marker classes, to compare
+                          side by side with the mockup's shots/
 
 Run:  QT_QPA_PLATFORM=offscreen python3 tools/render_shots.py
 """
@@ -14,147 +23,253 @@ Run:  QT_QPA_PLATFORM=offscreen python3 tools/render_shots.py
 from __future__ import annotations
 
 import os
-import random
 import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import Qt, QRectF
-from PySide6.QtGui import (
-    QImage, QPainter, QColor, QBrush, QLinearGradient, QFont,
-)
+from PySide6.QtGui import QImage, QPainter, QColor, QFont, QRadialGradient, QLinearGradient
 from PySide6.QtWidgets import QApplication
 
 import beacon as B
 
-ASSETS = Path(__file__).resolve().parent.parent / "assets"
+ASSETS = ROOT / "assets"
+QT_SHOTS = ROOT.parent / "beacon-redesign" / "final" / "qt-shots"
 
-# state -> (label, tagline, settle seconds, force a lightning bolt)
-TILES = [
-    ("working",  "WORKING",  "bright day · sweeping briskly",   2.0, False),
-    ("asking",   "ASKING",   "the beam turns to you",           4.6, False),
-    ("idle",     "IDLE",     "golden hour · slow sweep",        2.6, False),
-    ("done",     "DONE",     "a rainbow over golden water",     2.0, False),
-    ("confused", "CONFUSED", "a squall · the beam stutters",    2.3, True),
-    ("resting",  "RESTING",  "night · one warm window",         2.0, False),
-]
+DARK = QColor(30, 30, 30)            # a dark terminal
+WHITE = QColor(255, 255, 255)        # a white document
+CARD = QColor(22, 22, 24)
+
+CAPTIONS = {
+    "working": "a soft beam sweeps, once every 6 s",
+    "asking": "the beam turns to you",
+    "idle": "one steady lamp, completely still",
+    "done": "a silver dawn on the horizon",
+    "confused": "fog; the lamp stutters, then holds",
+    "resting": "no session open",
+}
+
+# Demo sessions, in session-key order (the same folders as the mockup).
+FLEET3 = [("a", "atlas", "working"), ("b", "tidepool", "idle"), ("c", "ledger", "asking")]
+FLEET5_ALL = [("a", "atlas", "working"), ("b", "tidepool", "done"), ("c", "ledger", "asking"),
+              ("d", "quill", "confused"), ("e", "harbor", "idle")]
 
 
-def render_scene_img(state: str, scale: float, settle: float,
-                     force_bolt: bool, sessions: tuple = ()) -> QImage:
-    """Step the animation to a settled frame, then supersample-render it.
+# ------------------------------------------------------------------ helpers
+def fleet(spec) -> list:
+    return [{"_key": k, "project": folder, "effective_state": st, "ts": float(i)}
+            for i, (k, folder, st) in enumerate(spec)]
 
-    `sessions` is a tuple of per-session states; 2+ of them draw the fleet.
-    """
-    A = B.Anim(seed=7)
-    random.seed(sum(map(ord, state)))           # deterministic gulls/clouds
-    pal = B.PALETTES[state]
-    recs = [{"_key": f"s{i}", "effective_state": st} for i, st in enumerate(sessions)]
-    boats: dict = {}
-    t, dt = 0.0, 1.0 / 120.0
-    for _ in range(int(settle / dt)):
-        t += dt
-        B.update_anim(A, state, t, dt, pal)
-        B.step_fleet(boats, B.fleet_targets(recs), dt)
-    if force_bolt:                              # freeze mid-flash so a bolt shows
-        A.flash_t0 = t - 0.04
-        A.bolt_seed = 3
 
-    img = QImage(round(B.W * scale), round(B.H * scale),
-                 QImage.Format_ARGB32_Premultiplied)
-    img.fill(Qt.transparent)
-    p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.scale(scale, scale)
-    B.render_scene(p, state, t, A, pal, "", boats)
-    p.end()
+def held_row(spec) -> B.MarkerRow:
+    """A marker row already settled for these sessions."""
+    recs = fleet(spec)
+    row = B.MarkerRow()
+    win = B.winning_asking(recs)
+    row.sync(B.marker_sessions(recs), B.overall_state(recs) == "asking",
+             win["_key"] if win else None, snap=True)
+    return row
+
+
+def canvas(w: float, h: float, dpr: float, bg=None) -> QImage:
+    """A w x h pt image at dpr device pixels per pt."""
+    img = QImage(round(w * dpr), round(h * dpr), QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(bg if bg is not None else Qt.transparent)
     return img
 
 
-def build_grid(scale: float = 1.8) -> QImage:
-    sw, sh = round(B.W * scale), round(B.H * scale)
-    label_h, gap, margin, cols = 56, 30, 44, 3
-    rows = (len(TILES) + cols - 1) // cols
-    cell_w, cell_h = sw, sh + label_h
-    cw = margin * 2 + cell_w * cols + gap * (cols - 1)
-    ch = margin * 2 + cell_h * rows + gap * (rows - 1)
-
-    canvas = QImage(cw, ch, QImage.Format_ARGB32_Premultiplied)
-    canvas.fill(Qt.transparent)
-    cp = QPainter(canvas)
-    cp.setRenderHint(QPainter.Antialiasing, True)
-    cp.setRenderHint(QPainter.TextAntialiasing, True)
-
-    bg = QLinearGradient(0, 0, 0, ch)
-    bg.setColorAt(0.0, QColor(20, 22, 33))
-    bg.setColorAt(1.0, QColor(9, 11, 17))
-    cp.setPen(Qt.NoPen)
-    cp.setBrush(QBrush(bg))
-    cp.drawRect(0, 0, cw, ch)
-
-    for i, (state, name, tag, settle, bolt) in enumerate(TILES):
-        c, r = i % cols, i // cols
-        x = margin + c * (cell_w + gap)
-        y = margin + r * (cell_h + gap)
-
-        cp.setPen(Qt.NoPen)
-        cp.setBrush(QColor(255, 255, 255, 10))          # faint card
-        cp.drawRoundedRect(QRectF(x - 10, y - 8, cell_w + 20, cell_h + 12), 18, 18)
-
-        cp.drawImage(x, y, render_scene_img(state, scale, settle, bolt))
-
-        cp.setPen(QColor(238, 242, 250))
-        f = QFont("Helvetica Neue", -1, QFont.Bold)
-        f.setPixelSize(27)
-        f.setLetterSpacing(QFont.AbsoluteSpacing, 2.0)
-        cp.setFont(f)
-        cp.drawText(QRectF(x, y + sh + 6, cell_w, 30),
-                    Qt.AlignHCenter | Qt.AlignTop, name)
-
-        cp.setPen(QColor(150, 162, 184))
-        f2 = QFont("Helvetica Neue")
-        f2.setPixelSize(18)
-        cp.setFont(f2)
-        cp.drawText(QRectF(x, y + sh + 36, cell_w, 22),
-                    Qt.AlignHCenter | Qt.AlignTop, tag)
-    cp.end()
-    return canvas
+def busy_wallpaper(p: QPainter, rect: QRectF) -> None:
+    """The mockup's 'busy wallpaper': a diagonal blue-pink gradient under
+    soft orange, teal, purple and yellow blobs."""
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    g = QLinearGradient(x, y + h, x + w, y)
+    g.setColorAt(0, QColor(27, 77, 140))
+    g.setColorAt(1, QColor(200, 50, 90))
+    p.fillRect(rect, g)
+    # (centre x %, centre y %, radius x %, radius y %, colour, stop) back to front
+    blobs = [(.35, .85, .40, .50, (245, 213, 71), .60), (.70, .90, .70, .70, (123, 63, 228), .60),
+             (.92, .92, .45, .45, (255, 154, 60), .70), (.80, .20, .50, .60, (43, 209, 196), .62),
+             (.18, .30, .60, .70, (255, 138, 61), .60)]
+    for cx, cy, rx, ry, rgb, stop in blobs:
+        p.save()
+        p.translate(x + cx * w, y + cy * h)
+        p.scale(rx * w, ry * h)
+        rg = QRadialGradient(0, 0, 1)
+        rg.setColorAt(0, QColor(*rgb))
+        rg.setColorAt(stop, QColor(rgb[0], rgb[1], rgb[2], 0))
+        p.fillRect(QRectF(-1, -1, 2, 2), rg)
+        p.restore()
 
 
-def build_beauty(state: str, scale: float = 2.8, pad: int = 70,
-                 sessions: tuple = ()) -> QImage:
-    settle, bolt = next((s, b) for st, _, _, s, b in TILES if st == state)
-    scene = render_scene_img(state, scale, settle, bolt, sessions)
-    cw, ch = scene.width() + pad * 2, scene.height() + pad * 2
-    canvas = QImage(cw, ch, QImage.Format_ARGB32_Premultiplied)
-    canvas.fill(Qt.transparent)
-    cp = QPainter(canvas)
-    cp.setRenderHint(QPainter.Antialiasing, True)
-    bg = QLinearGradient(0, 0, 0, ch)
-    bg.setColorAt(0.0, QColor(22, 24, 36))
-    bg.setColorAt(1.0, QColor(9, 11, 17))
-    cp.setPen(Qt.NoPen)
-    cp.setBrush(QBrush(bg))
-    cp.drawRoundedRect(QRectF(0, 0, cw, ch), 28, 28)
-    cp.drawImage(pad, pad, scene)
-    cp.end()
-    return canvas
+def draw_lens(p: QPainter, cx: float, cy: float, zoom: float, state: str,
+              A: B.Anim = None, pal: dict = None, row: B.MarkerRow = None,
+              hover: str = None) -> None:
+    """Draw the object with its centre at (cx, cy), zoomed; with `hover`,
+    also the hover label for that marker."""
+    A = A or B.held_anim(state)
+    pal = pal or dict(B.PALETTES[state])
+    markers = row.visible() if row else []
+    p.save()
+    p.translate(cx - B.CX * zoom, cy - B.CY * zoom)
+    p.scale(zoom, zoom)
+    B.render_scene(p, pal, A, markers, hover)
+    if hover and row:
+        m = row.marks[hover]
+        gap, y = B.label_anchor(m, A.sc)
+        width = B.label_width(m.folder, B.STATE_WORD[m.state])
+        B.render_label(p, B.CX - gap - width, y, m.folder, B.STATE_WORD[m.state])
+    p.restore()
+
+
+def text(p: QPainter, rect: QRectF, s: str, px: float, colour: QColor,
+         bold: bool = False) -> None:
+    f = QFont()
+    f.setFamilies([".AppleSystemUIFont", "Helvetica Neue", "Helvetica"])
+    f.setPixelSize(round(px))
+    f.setWeight(QFont.DemiBold if bold else QFont.Normal)
+    p.setFont(f)
+    p.setPen(colour)
+    p.drawText(rect, Qt.AlignHCenter | Qt.AlignVCenter, s)
+
+
+def save(img_for_dpr, name: str, folder: Path) -> None:
+    """Render at 1x and 2x and save name.png and name@2x.png."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for dpr, suffix in ((1, ""), (2, "@2x")):
+        img = img_for_dpr(dpr)
+        path = folder / f"{name}{suffix}.png"
+        img.save(str(path))
+        print(f"wrote {path.relative_to(ROOT.parent)}  {img.width()}x{img.height()}")
+
+
+def painted(w: float, h: float, bg, paint):
+    """A function dpr -> image, for save()."""
+    def make(dpr):
+        img = canvas(w, h, dpr, bg)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        paint(p)
+        p.end()
+        return img
+    return make
+
+
+# ------------------------------------------------------------------- frames
+def asking_sequence(times=(0.5, 1.2, 1.5, 1.9, 2.4, 3.0, 4.0)) -> list:
+    """(time, palette, anim, row) snapshots of the asking entrance from
+    working with three sessions. Times are from the first poll that reads
+    asking; detection polls every 0.5 s and frames run at 60 fps."""
+    before = [(k, f, "working" if k == "c" else s) for k, f, s in FLEET3]
+    lens = B.Lens("working", fleet(before))
+    lens.A.phi = 1.2
+    dt, t, now = 1 / 60, -1.5, 1000.0          # settle 1.5 s in working first
+    shots, next_poll = [], -1.5
+    want_times = list(times)
+    while want_times:
+        if t >= next_poll - 1e-9:
+            recs = fleet(FLEET3 if t >= -1e-9 else before)
+            lens.poll(B.overall_state(recs), recs, now + t)
+            next_poll += B.POLL_S
+        lens.tick(dt, now + t)
+        t += dt
+        if t >= want_times[0] - 1e-9:
+            A = B.Anim(**vars(lens.A))
+            row = B.MarkerRow()
+            row.marks = {k: B.Marker(**vars(m)) for k, m in lens.row.marks.items()}
+            row.order = list(lens.row.order)
+            shots.append((want_times.pop(0), dict(lens.pal), A, row))
+    return shots
+
+
+# ----------------------------------------------------------------- outputs
+def per_state(state: str):
+    return painted(B.WIN, B.WIN, None, lambda p: draw_lens(p, B.CX, B.CY, 1, state))
+
+
+def states_grid(bg=CARD):
+    tile_w, tile_h, zoom, cols = 300.0, 330.0, 2.0, 3
+
+    def paint(p):
+        for i, st in enumerate(B.STATES):
+            x, y = (i % cols) * tile_w, (i // cols) * tile_h
+            draw_lens(p, x + tile_w / 2, y + 150, zoom, st)
+            text(p, QRectF(x, y + 280, tile_w, 22), st.capitalize(), 16,
+                 QColor(238, 240, 245), bold=True)
+            text(p, QRectF(x, y + 302, tile_w, 18), CAPTIONS[st], 12.5, QColor(140, 144, 152))
+    return painted(tile_w * cols, tile_h * 2 + 10, bg, paint)
+
+
+def single(state: str, zoom: float, row=None, hover=None, size=(460.0, 460.0), bg=CARD,
+           backdrop=None, A=None, pal=None):
+    w, h = size
+
+    def paint(p):
+        if backdrop:
+            backdrop(p, QRectF(0, 0, w, h))
+        # with a hover label, push the lens right so the label fits on its left
+        cx = w - zoom * (B.R_OUT + 3) if hover else w / 2
+        draw_lens(p, cx, h / 2, zoom, state, A=A, pal=pal, row=row, hover=hover)
+    return painted(w, h, bg, paint)
+
+
+def background_strip(backdrop_name: str):
+    """Every state at real size and at 2.6x over one background."""
+    bg = {"dark": DARK, "light": WHITE, "busy": None}[backdrop_name]
+    w, h = 6 * 180.0, 360.0 + 170.0
+
+    def paint(p):
+        if backdrop_name == "busy":
+            busy_wallpaper(p, QRectF(0, 0, w, h))
+        for i, st in enumerate(B.STATES):
+            draw_lens(p, i * 180 + 90, 180, 1.45, st)      # 1.45x: fits a 180 pt tile
+            draw_lens(p, i * 180 + 90, 445, 1, st)
+    return painted(w, h, bg, paint)
+
+
+def sequence_strip():
+    shots = asking_sequence()
+    w, h = 7 * 270.0, 420.0
+
+    def paint(p):
+        for i, (t, pal, A, row) in enumerate(shots):
+            cx = i * 270 + 135
+            draw_lens(p, cx, 150, 2.2, "asking", A=A, pal=pal, row=row)
+            draw_lens(p, cx, 330, 1, "asking", A=A, pal=pal, row=row)
+            text(p, QRectF(cx - 60, 398, 120, 18), f"+{t:.1f} s", 12, QColor(200, 202, 208))
+    return painted(w, h, DARK, paint)
 
 
 def main() -> None:
     QApplication([])
-    ASSETS.mkdir(exist_ok=True)
-    grid = build_grid()
-    grid.save(str(ASSETS / "states.png"))
-    print(f"wrote assets/states.png  {grid.width()}x{grid.height()}")
-    beauty = build_beauty("asking")
-    beauty.save(str(ASSETS / "asking.png"))
-    print(f"wrote assets/asking.png  {beauty.width()}x{beauty.height()}")
-    fleet = build_beauty("asking", sessions=("working", "asking", "working"))
-    fleet.save(str(ASSETS / "fleet.png"))
-    print(f"wrote assets/fleet.png  {fleet.width()}x{fleet.height()}")
+    for st in B.STATES:
+        save(per_state(st), f"state-{st}", ASSETS)
+    save(states_grid(), "states", ASSETS)
+    save(single("asking", 3), "asking", ASSETS)
+    save(single("asking", 3, row=held_row(FLEET3), hover="c", size=(700.0, 440.0)),
+         "fleet", ASSETS)
+
+    # For comparing with the mockup's shots/ (same backgrounds, same frames).
+    save(background_strip("dark"), "states-dark", QT_SHOTS)
+    save(background_strip("light"), "states-light", QT_SHOTS)
+    save(background_strip("busy"), "states-busy", QT_SHOTS)
+    for st in B.STATES:
+        save(single(st, 3, size=(440.0, 440.0), bg=DARK), f"{st}-3x", QT_SHOTS)
+    save(single("asking", 3, size=(440.0, 440.0), bg=WHITE), "asking-light", QT_SHOTS)
+    save(single("asking", 3, size=(440.0, 440.0), bg=None, backdrop=busy_wallpaper),
+         "asking-busy", QT_SHOTS)
+    save(single("asking", 2, row=held_row(FLEET3), hover="c", size=(440.0, 440.0), bg=DARK),
+         "hover", QT_SHOTS)
+    save(single("asking", 3, row=held_row(FLEET5_ALL), size=(440.0, 440.0), bg=DARK),
+         "markers", QT_SHOTS)
+    noask = [(k, f, "confused" if s == "asking" else s) for k, f, s in FLEET5_ALL]
+    save(single("confused", 3, row=held_row(noask), size=(440.0, 440.0), bg=DARK),
+         "markers-noask", QT_SHOTS)
+    save(sequence_strip(), "asking-sequence", QT_SHOTS)
 
 
 if __name__ == "__main__":
