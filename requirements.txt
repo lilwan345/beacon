@@ -1,1 +1,4 @@
 PySide6>=6.5
+# macOS only: lets Beacon float above full-screen apps and on every Space.
+# Without it Beacon still runs, but only as a normal always-on-top window.
+pyobjc-framework-Cocoa>=9.0; sys_platform == "darwin"

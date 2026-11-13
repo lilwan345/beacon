@@ -37,11 +37,13 @@ Self-contained: stdlib + PySide6. Writes only to ~/.beacon/.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import random
 import struct
 import subprocess
+import sys
 import threading
 import time
 import wave as wavemod
@@ -1161,6 +1163,20 @@ def render_scene(p: QPainter, state: str, t: float, A: Anim, pal: dict,
 
 
 # --------------------------------------------------------------------- widget
+log = logging.getLogger("beacon")
+_pyobjc_warned = False
+
+
+def _warn_no_pyobjc() -> None:
+    """Say once (not every 500 ms) that the macOS float-above-all step is off."""
+    global _pyobjc_warned
+    if not _pyobjc_warned:
+        _pyobjc_warned = True
+        log.warning("Beacon: pyobjc is not installed, so it cannot float above "
+                    "full-screen apps or show on every Space. "
+                    "Fix: pip install -r requirements.txt")
+
+
 class Beacon(QWidget):
     def __init__(self):
         super().__init__()
@@ -1210,6 +1226,8 @@ class Beacon(QWidget):
     # via winId (nsapp.windows() can miss Tool windows), then the killer pair
     # HidesOnDeactivate/CanHide=False + orderFront.
     def _apply_macos_level(self):
+        if sys.platform != "darwin":
+            return
         try:
             import objc
             from ctypes import c_void_p
@@ -1219,7 +1237,8 @@ class Beacon(QWidget):
                 NSWindowCollectionBehaviorFullScreenAuxiliary,
                 NSWindowCollectionBehaviorIgnoresCycle,
             )
-        except Exception:
+        except ImportError:
+            _warn_no_pyobjc()
             return
         try:
             NSApplication.sharedApplication().setActivationPolicy_(1)

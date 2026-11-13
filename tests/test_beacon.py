@@ -349,6 +349,15 @@ def test_sound_modes():
     assert not B.sound_allowed("off", "asking")
 
 
+def test_missing_pyobjc_is_reported_once(monkeypatch, caplog):
+    monkeypatch.setattr(B, "_pyobjc_warned", False)
+    with caplog.at_level("WARNING", logger="beacon"):
+        B._warn_no_pyobjc()
+        B._warn_no_pyobjc()
+    assert len(caplog.records) == 1
+    assert "pyobjc" in caplog.records[0].getMessage()
+
+
 def test_render_with_fleet_offscreen():
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtWidgets import QApplication
