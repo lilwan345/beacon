@@ -172,6 +172,56 @@ def test_hook_writes_and_session_end_removes(tmp_path):
     assert not (tmp_path / "abc.json").exists()
 
 
+def test_hook_adds_event_project_and_reason_without_dropping_fields(tmp_path):
+    ev = {"session_id": "abc", "hook_event_name": "PermissionRequest",
+          "tool_name": "Bash", "tool_input": {"command": "npm run build\necho hi"},
+          "transcript_path": "/t.jsonl", "cwd": "/Users/me/shop/"}
+    hook.handle(ev, tmp_path)
+    rec = json.loads((tmp_path / "abc.json").read_text())
+    # every field the older format had is still there, under the same name
+    for key in ("state", "ts", "session", "transcript", "cwd", "term", "app_id"):
+        assert key in rec
+    assert rec["event"] == "PermissionRequest"
+    assert rec["project"] == "shop"
+    assert rec["reason"] == "Bash: npm run build"
+
+
+@pytest.mark.parametrize("event,expected", [
+    ({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+      "tool_input": {"questions": [{"question": "Which colour?\nPick one.",
+                                    "header": "Colour", "options": []}]}},
+     "Which colour?"),
+    ({"hook_event_name": "PermissionRequest", "tool_name": "Edit",
+      "tool_input": {"file_path": "/a/very/long/path/beacon.py"}}, "Edit: beacon.py"),
+    ({"hook_event_name": "PermissionRequest", "tool_name": "WebFetch",
+      "tool_input": {"url": "https://example.com"}}, "WebFetch: https://example.com"),
+    ({"hook_event_name": "PermissionRequest", "tool_name": "mcp__x__y",
+      "tool_input": {}}, "mcp__x__y"),
+    ({"hook_event_name": "Notification", "notification_type": "permission_prompt",
+      "message": "Claude needs your permission to use Bash"},
+     "Claude needs your permission to use Bash"),
+    ({"hook_event_name": "StopFailure", "error": {"message": "rate limited"}}, "rate limited"),
+    ({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+      "tool_input": {"command": "ls"}}, ""),            # plain work: no reason
+    ({"hook_event_name": "PermissionRequest", "tool_input": "not a dict"}, ""),
+])
+def test_hook_reason(event, expected):
+    assert hook.reason_for(event) == expected
+
+
+def test_hook_reason_is_one_short_line():
+    ev = {"hook_event_name": "PermissionRequest", "tool_name": "Bash",
+          "tool_input": {"command": "x" * 300}}
+    reason = hook.reason_for(ev)
+    assert len(reason) == hook.REASON_MAX and reason.endswith("…")
+    assert "\n" not in reason
+
+
+def test_hook_project_for():
+    assert hook.project_for("/Users/me/shop") == "shop"
+    assert hook.project_for("") == ""
+
+
 def test_hook_rejects_path_like_session_ids(tmp_path):
     hook.handle({"session_id": "../x", "hook_event_name": "Stop"}, tmp_path)
     assert list(tmp_path.iterdir()) == []
