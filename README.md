@@ -65,7 +65,8 @@ straight to that session's terminal.
 4. **Never a false alarm.** Asking has to hold for a full second before the
    lens reacts, so a prompt that resolves itself plays nothing. Asking again
    within 30 s is a quiet entrance with no bell, and there is never more than
-   one bell a minute.
+   one bell a minute. A question stops calling as soon as you approve it (the
+   approved command starts), click it, or its Claude Code process quits.
 5. **Light-background safety by construction.** Every glow is clipped to the
    glass or the bezel. The only thing outside the object is a faint black
    shadow, so it looks right over a white page, a dark terminal or a busy
@@ -100,7 +101,9 @@ To try it safely first: `python3 hooks/install.py --dry-run --settings <a copy>`
   starts in the bottom-right corner
 - **Click the lens** to jump to the session that needs you. With exactly one
   session open, it jumps to that one; otherwise, when nothing is asking, a
-  click does nothing at all. **Click a marker** to jump to that session
+  click does nothing at all. **Click a marker** to jump to that session.
+  Clicking a session that needs you also tells Beacon you're on your way, so
+  the amber goes out
 - **Hover a marker** to see its folder name and state. The row holds still
   while your pointer is near, so a click lands on the marker you aimed at
 - **Menu-bar icon** (a small monochrome ring that mirrors the state; the
@@ -128,11 +131,13 @@ docs/       STATE_RULES.md — what triggers each state, and every timeout
 hooks/      beacon_hook.py (the Claude Code hook, stdlib only) + install.py
 run.sh      launcher
 tools/      render_shots.py — regenerates the README images offscreen
+            (--compare DIR also writes the design-review frames)
             bench_render.py — measures the cost of a frame (about 1 ms)
 tests/      headless tests: detection, markers, clicks, the asking entrance,
             sound, glow safety, hook, installer (pytest)
 assets/     the rendered state images
-~/.beacon/  its own prefs + generated sounds (the only place it writes)
+~/.beacon/  its own prefs + generated sounds (where it writes; a click on a
+            VS Code session also writes ~/.ai-desktop-toy/focus_request.json)
 ```
 
 Run the tests with `QT_QPA_PLATFORM=offscreen python3 -m pytest tests/`
@@ -140,6 +145,6 @@ Run the tests with `QT_QPA_PLATFORM=offscreen python3 -m pytest tests/`
 
 ## If this were a real product (next)
 
-- The question itself in the hover label ("Bash: npm run build"), since the
-  hook already records it.
+- The question itself in the hover label ("Bash: npm run build"). That means
+  writing command text to disk, so it needs secrets stripped out first.
 - A light-mode bezel for people who keep a white desktop.
