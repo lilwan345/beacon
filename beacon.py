@@ -32,6 +32,9 @@ Design rules (the detection rules are in docs/STATE_RULES.md):
 Click a marker to jump to that session's terminal. Click the lens to jump to
 the session that needs you (or the only one there is). Drag to move.
 
+The lens is one scene. Scene > Doorway in the menu swaps in a second look
+from scene_doorway.py (a slab of wall with one door per session) that runs
+on the same state logic; see the "scenes" section below.
 Keys (when focused): 1-6 force a state, 0 live, T tour, Esc hide.
 
 Self-contained: stdlib + PySide6 (+ pyobjc on macOS). Writes to ~/.beacon/,
@@ -2524,7 +2527,8 @@ class LensScene(Scene):
 
 # name -> (menu title, "module:Class"). Scenes other than the lens live in
 # their own files next to this one and are imported when first chosen.
-SCENES = {"lens": ("Lens", None)}
+SCENES = {"lens": ("Lens", None),
+          "doorway": ("Doorway", "scene_doorway:DoorwayScene")}
 DEFAULT_SCENE = "lens"
 
 
