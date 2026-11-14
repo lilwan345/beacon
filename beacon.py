@@ -31,6 +31,7 @@ Design rules (the detection rules are in docs/STATE_RULES.md):
 
 Click a marker to jump to that session's terminal. Click the lens to jump to
 the session that needs you (or the only one there is). Drag to move.
+
 Keys (when focused): 1-6 force a state, 0 live, T tour, Esc hide.
 
 Self-contained: stdlib + PySide6 (+ pyobjc on macOS). Writes to ~/.beacon/,
@@ -65,6 +66,11 @@ from PySide6.QtGui import (
     QPolygonF,
 )
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
+
+if __name__ == "__main__":
+    # Scenes in other files `import beacon`: make that this very module, not
+    # a second copy of it (run.sh starts Beacon as `python3 beacon.py`).
+    sys.modules.setdefault("beacon", sys.modules[__name__])
 
 # ---------------------------------------------------------------- paths / geo
 SESSIONS_DIR = Path.home() / ".ai-desktop-toy" / "sessions"   # shared truth
@@ -605,10 +611,11 @@ DEFAULT_SOUND = "alerts"
 
 # How big the whole object is drawn. All geometry in this file is in points at
 # size 1.0 (the lens is 112 pt across); the window simply zooms the drawing, so
-# every size is equally sharp. Chosen from the menu-bar menu and remembered.
-SIZES = {"small": ("Small (112 pt)", 1.0),
-         "medium": ("Medium (168 pt)", 1.5),
-         "large": ("Large (224 pt)", 2.0)}
+# every size is equally sharp. Chosen from the menu-bar menu and remembered,
+# and the same zoom applies to every scene.
+SIZES = {"small": ("Small (1×)", 1.0),
+         "medium": ("Medium (1.5×)", 1.5),
+         "large": ("Large (2×)", 2.0)}
 DEFAULT_SIZE = "small"
 BELL_GAP_S = 60.0             # never two bells within this long
 
@@ -2064,11 +2071,12 @@ class HoverLabel(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.folder, self.word, self.alpha, self.x0 = "", "", 0.0, 0.0
+        self.y_mid: Optional[float] = None    # None: the window's vertical middle
 
     def place(self, folder: str, word: str, edge_x: float, y: float, mirror: bool,
               alpha: float) -> None:
         """edge_x, y: global pt of the label's near edge and vertical middle."""
-        self.folder, self.word, self.alpha = folder, word, alpha
+        self.folder, self.word, self.alpha, self.y_mid = folder, word, alpha, None
         width = label_width(folder, word)
         slide = (1 - alpha) * LABEL_SLIDE       # slides in from nearer the lens
         win_w, win_h = math.ceil(width + LABEL_SLIDE + 2), math.ceil(LABEL_H + 2)
@@ -2086,9 +2094,32 @@ class HoverLabel(QWidget):
             _float_above_all(self)
         self.update()
 
+    def place_above(self, folder: str, word: str, cx: float, y_mid: float, slide_dir: int,
+                    alpha: float, lo: float, hi: float) -> None:
+        """A label centred on global x `cx` (kept between lo and hi) with its
+        middle at `y_mid`; it slides LABEL_SLIDE pt into place along slide_dir
+        (-1 upward, +1 downward) as it fades in."""
+        self.folder, self.word, self.alpha = folder, word, alpha
+        width = label_width(folder, word)
+        x = max(lo, min(cx - width / 2, hi - width))
+        start = y_mid - slide_dir * LABEL_SLIDE
+        top = math.floor(min(start, y_mid) - LABEL_H / 2) - 1
+        left = math.floor(x) - 1
+        win_w, win_h = math.ceil(width + 3), math.ceil(LABEL_H + LABEL_SLIDE + 3)
+        self.x0 = x - left
+        self.y_mid = y_mid - slide_dir * (1 - alpha) * LABEL_SLIDE - top
+        if self.size().width() != win_w or self.size().height() != win_h:
+            self.setFixedSize(win_w, win_h)
+        self.move(left, top)
+        if not self.isVisible():
+            self.show()
+            _float_above_all(self)
+        self.update()
+
     def paintEvent(self, ev):
         p = QPainter(self)
-        render_label(p, self.x0, self.height() / 2, self.folder, self.word, self.alpha)
+        y = self.height() / 2 if self.y_mid is None else self.y_mid
+        render_label(p, self.x0, y, self.folder, self.word, self.alpha)
         p.end()
 
 
@@ -2303,6 +2334,219 @@ class Lens:
         return rec
 
 
+# --------------------------------------------------------------------- scenes
+# A scene is one look for the same state logic. Lens (above) owns the states,
+# arming, the bell and the click rules; a scene only decides how they look and
+# where things are: the window's size and click mask, where it sits on the
+# screen, how a frame is drawn, what a press or a hover is aimed at, where the
+# hover label goes and how often to redraw. The window (Beacon, below) asks
+# its scene for all of these, so a new look never touches the state logic.
+#
+# Every number a scene returns is in points at Size 1.0; the window applies
+# the Size zoom itself. `render` takes the same inputs as render_scene, so
+# tools and tests can draw any scene offscreen without a window.
+
+class Scene:
+    """The interface every scene implements. The defaults suit a scene that
+    has nothing of its own to animate."""
+    name = ""                 # key in SCENES and in prefs.json
+    title = ""                # shown in the menu
+
+    # ----- window
+    def size(self) -> tuple:
+        """(width, height) of the window in pt at Size 1.0."""
+        raise NotImplementedError
+
+    def mask(self, zoom: float) -> QRegion:
+        """The click mask in window pixels: clicks elsewhere fall through."""
+        raise NotImplementedError
+
+    def mask_key(self) -> tuple:
+        """Changes whenever mask() would; the window re-applies the mask
+        only then, never once per frame."""
+        return ()
+
+    # ----- position (g is the screen's usable area, w and h the window size)
+    def default_position(self, g: QRect, w: int, h: int) -> tuple:
+        raise NotImplementedError
+
+    def keep_visible(self, x: int, y: int, g: QRect, zoom: float, w: int, h: int) -> tuple:
+        return max(g.left(), min(x, g.right() + 1 - w)), max(g.top(), min(y, g.bottom() + 1 - h))
+
+    def drop(self, x: int, y: int, g: QRect, zoom: float, w: int, h: int) -> tuple:
+        """Where the window settles when a drag ends (default: where it is)."""
+        return x, y
+
+    def resized(self, pos: tuple, old_zoom: float, zoom: float, old_size: tuple,
+                size: tuple) -> tuple:
+        """The new window position after a Size change."""
+        return pos
+
+    def restore_position(self, saved: dict, g: QRect, w: int, h: int) -> Optional[tuple]:
+        """The position saved in window.json, or None for the default."""
+        return None
+
+    def position_record(self, x: int, y: int) -> dict:
+        """What to merge into window.json for this position."""
+        return {}
+
+    # ----- state (called after every Lens.poll and every Lens.tick)
+    def sync(self, lens: "Lens", forced: Optional[str] = None, snap: bool = False) -> bool:
+        """Take the latest poll. Returns True if anything visible changed."""
+        return False
+
+    def step(self, dt: float, lens: "Lens", pointer_near: bool) -> None:
+        pass
+
+    def frame(self, lens: "Lens", busy: bool) -> tuple:
+        """(frames per second: 60, 30 or 0, rect in pt to repaint or None
+        for the whole window)."""
+        raise NotImplementedError
+
+    # ----- drawing
+    def markers(self, lens: "Lens"):
+        """What render() gets as `markers`."""
+        return ()
+
+    def render(self, p: QPainter, pal: dict, A: "Anim", markers=(),
+               hover_id: Optional[str] = None) -> None:
+        raise NotImplementedError
+
+    def paint(self, p: QPainter, lens: "Lens", hover_id: Optional[str]) -> None:
+        self.render(p, lens.pal, lens.A, self.markers(lens), hover_id)
+
+    # ----- pointer (x, y in window pt at Size 1.0)
+    def pointer_near(self, x: float, y: float) -> bool:
+        return False
+
+    def hover_key(self, x: float, y: float, lens: "Lens") -> Optional[str]:
+        return None
+
+    def press_target(self, x: float, y: float, lens: "Lens") -> tuple:
+        """(kind, key) for Lens.click_session, decided at mouse-down."""
+        return None, None
+
+    def set_pressed(self, lens: "Lens", kind: Optional[str], key: Optional[str],
+                    down: bool) -> None:
+        pass
+
+    # ----- hover label
+    def label_text(self, lens: "Lens", key: str) -> Optional[tuple]:
+        """(folder, state word) for a hovered key, or None for no label."""
+        return None
+
+    def place_label(self, label: "HoverLabel", key: str, lens: "Lens", origin: QPointF,
+                    zoom: float, scr: Optional[QRect], alpha: float) -> None:
+        raise NotImplementedError
+
+
+class LensScene(Scene):
+    """The Beacon Lens: everything above this section, unchanged."""
+    name, title = "lens", "Lens"
+
+    def size(self) -> tuple:
+        return WIN, WIN
+
+    def mask(self, zoom: float) -> QRegion:
+        r = MASK_R * zoom
+        return QRegion(QRect(math.floor(CX * zoom - r), math.floor(CY * zoom - r),
+                             math.ceil(2 * r) + 1, math.ceil(2 * r) + 1), QRegion.Ellipse)
+
+    def default_position(self, g: QRect, w: int, h: int) -> tuple:
+        return g.x() + g.width() - 2 - w, g.y() + g.height() - 2 - h
+
+    def keep_visible(self, x: int, y: int, g: QRect, zoom: float, w: int, h: int) -> tuple:
+        m = int((CX - R_OUT) * zoom)          # the transparent margin may hang off
+        x = max(g.left() - m, min(x, g.right() + 1 - w + m))
+        y = max(g.top() - m, min(y, g.bottom() + 1 - h + m))
+        return x, y
+
+    def resized(self, pos: tuple, old_zoom: float, zoom: float, old_size: tuple,
+                size: tuple) -> tuple:
+        """Keep the object's centre where it is."""
+        centre = QPointF(pos[0], pos[1]).toPoint() + QPointF(CX * old_zoom, CY * old_zoom).toPoint()
+        return centre.x() - round(CX * zoom), centre.y() - round(CY * zoom)
+
+    def restore_position(self, saved: dict, g: QRect, w: int, h: int) -> Optional[tuple]:
+        try:
+            x, y = int(saved["x"]), int(saved["y"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if saved.get("v", 1) < 2:
+            # saved by the old 264 x 292 globe: keep its centre in place
+            x, y = x + 132 - int(CX), y + 142 - int(CY)
+        return x, y
+
+    def position_record(self, x: int, y: int) -> dict:
+        return {"x": x, "y": y, "v": 2}
+
+    def frame(self, lens: "Lens", busy: bool) -> tuple:
+        fps = lens.frame_rate(busy)
+        if fps == 30 and lens.shown == "asking":
+            return fps, QRectF(path_dirty_rect(lens.A.sc))   # only the shimmer moves
+        return fps, None
+
+    def markers(self, lens: "Lens"):
+        return lens.row.visible()
+
+    def render(self, p: QPainter, pal: dict, A: "Anim", markers=(),
+               hover_id: Optional[str] = None) -> None:
+        render_scene(p, pal, A, markers, hover_id)
+
+    def pointer_near(self, x: float, y: float) -> bool:
+        return math.hypot(x - CX, y - CY) <= NEAR_R
+
+    def hover_key(self, x: float, y: float, lens: "Lens") -> Optional[str]:
+        return hit_marker(x, y, lens.row.visible(), lens.A.sc)
+
+    def press_target(self, x: float, y: float, lens: "Lens") -> tuple:
+        return press_target(x, y, lens.row.visible(), lens.A.sc)
+
+    def set_pressed(self, lens: "Lens", kind: Optional[str], key: Optional[str],
+                    down: bool) -> None:
+        lens.A.pressed = down and kind is not None     # a small physical "press"
+
+    def label_text(self, lens: "Lens", key: str) -> Optional[tuple]:
+        m = lens.row.marks.get(key)
+        if m is None or not m.live:
+            return None
+        return m.folder, STATE_WORD.get(m.state, m.state)
+
+    def place_label(self, label: "HoverLabel", key: str, lens: "Lens", origin: QPointF,
+                    zoom: float, scr: Optional[QRect], alpha: float) -> None:
+        m = lens.row.marks[key]
+        gap, y = label_anchor(m, lens.A.sc)   # unzoomed points
+        mirror = scr is not None and origin.x() + CX * zoom < scr.center().x()   # left half
+        edge_x = origin.x() + (CX + (gap if mirror else -gap)) * zoom
+        label.place(m.folder, STATE_WORD.get(m.state, m.state),
+                    edge_x, origin.y() + y * zoom, mirror, alpha)
+
+
+# name -> (menu title, "module:Class"). Scenes other than the lens live in
+# their own files next to this one and are imported when first chosen.
+SCENES = {"lens": ("Lens", None)}
+DEFAULT_SCENE = "lens"
+
+
+def make_scene(name: str) -> Scene:
+    """A fresh scene object by name (unknown names give the lens)."""
+    title, where = SCENES.get(name, SCENES[DEFAULT_SCENE])
+    if where is None:
+        return LensScene()
+    module, cls = where.split(":")
+    return getattr(__import__(module), cls)()
+
+
+def scene_from_prefs(prefs: dict) -> str:
+    """The remembered scene, or the lens if none (or an unknown one) is saved."""
+    name = prefs.get("scene", DEFAULT_SCENE)
+    return name if name in SCENES else DEFAULT_SCENE
+
+
+SCENE_FADE_OUT_S = 0.15       # switching scene: fade the window out...
+SCENE_FADE_IN_S = 0.20        # ...swap, and fade the new scene in
+
+
 class Beacon(QWidget):
     def __init__(self):
         super().__init__()
@@ -2322,7 +2566,6 @@ class Beacon(QWidget):
         if self.size_name not in SIZES:
             self.size_name = DEFAULT_SIZE
         self.zoom = SIZES[self.size_name][1]
-        self._apply_zoom()
 
         fleet = live_sessions()
         self.lens = Lens(overall_state(fleet), fleet)
@@ -2333,6 +2576,13 @@ class Beacon(QWidget):
         self._tour = False
         self._tour_i = 0
         self._tour_next = 0.0
+        self._shown_forced: Optional[str] = None  # what the last poll forced, if anything
+
+        self.scene_name = scene_from_prefs(self.prefs)
+        self.scene = make_scene(self.scene_name)
+        self.scene.sync(self.lens, None, snap=True)
+        self._mask_key = None
+        self._apply_zoom()
 
         self._press = None           # (local pos, global pos, kind, key) at mouse-down
         self._dragging = False
@@ -2343,6 +2593,8 @@ class Beacon(QWidget):
         self._hover_a = 0.0
         self._hover_v = 0.0
         self.label = HoverLabel()
+        self._switch_to: Optional[str] = None     # scene being faded to
+        self._fade = 1.0                          # window opacity while switching
 
         self._restore_position()
 
@@ -2361,26 +2613,31 @@ class Beacon(QWidget):
 
     # ----- size
     def _apply_zoom(self):
-        """Size the window and its click mask for the current zoom. The
-        drawing itself is zoomed in paintEvent."""
-        z = self.zoom
-        self.win = round(WIN * z)
-        self.setFixedSize(self.win, self.win)
-        # Clicks outside this circle fall through to whatever is underneath.
-        r = MASK_R * z
-        self.setMask(QRegion(QRect(math.floor(CX * z - r), math.floor(CY * z - r),
-                                   math.ceil(2 * r) + 1, math.ceil(2 * r) + 1),
-                             QRegion.Ellipse))
+        """Size the window and its click mask for the current zoom and scene.
+        The drawing itself is zoomed in paintEvent."""
+        w, h = self.scene.size()
+        self.win_w, self.win_h = round(w * self.zoom), round(h * self.zoom)
+        self.setFixedSize(self.win_w, self.win_h)
+        self._mask_key = None
+        self._update_mask()
+
+    def _update_mask(self):
+        """Clicks outside the scene's mask fall through to whatever is
+        underneath. Re-applied only when the scene says it changed."""
+        key = (self.zoom, self.scene.mask_key())
+        if key != self._mask_key:
+            self._mask_key = key
+            self.setMask(self.scene.mask(self.zoom))
 
     def set_size(self, name: str):
-        """Change size from the menu, keeping the object's centre where it is."""
+        """Change size from the menu; the scene decides what stays in place."""
         if name not in SIZES or name == self.size_name:
             return
-        centre = self.pos() + QPointF(CX * self.zoom, CY * self.zoom).toPoint()
+        old_zoom, old_size = self.zoom, (self.win_w, self.win_h)
         self.size_name, self.zoom = name, SIZES[name][1]
         self._apply_zoom()
-        x = centre.x() - round(CX * self.zoom)
-        y = centre.y() - round(CY * self.zoom)
+        x, y = self.scene.resized((self.x(), self.y()), old_zoom, self.zoom, old_size,
+                                  (self.win_w, self.win_h))
         self.move(*self._keep_visible(x, y))
         self.prefs["size"] = name
         save_prefs(self.prefs)
@@ -2388,41 +2645,87 @@ class Beacon(QWidget):
         self._place_label()
         self.update()
 
+    # ----- scene
+    def set_scene(self, name: str):
+        """Switch scene from the menu: a short fade out, swap, fade in. The
+        Lens object is kept, so no state is lost, nothing re-arms, no bell."""
+        if name not in SCENES or (name == self.scene_name and self._switch_to is None):
+            return
+        self._switch_to = name
+        self._kick()
+
+    def _swap_scene(self, name: str):
+        """The instant part of a scene switch (the window is faded out)."""
+        self.scene_name = name
+        self.scene = make_scene(name)
+        self.scene.sync(self.lens, self._shown_forced, snap=True)
+        self._hover_pending, self._hover_id, self._hover_a, self._hover_v = None, None, 0.0, 0.0
+        self.label.hide()
+        self._apply_zoom()
+        self._restore_position()
+        self.prefs["scene"] = name
+        save_prefs(self.prefs)
+        self.update()
+
+    def _step_fade(self, dt: float) -> bool:
+        """Advance a scene switch. Returns True while it is still running."""
+        if self._switch_to is not None:
+            self._fade = max(0.0, self._fade - dt / SCENE_FADE_OUT_S)
+            if self._fade <= 0.0:
+                name, self._switch_to = self._switch_to, None
+                if name != self.scene_name:
+                    self._swap_scene(name)
+        elif self._fade < 1.0:
+            self._fade = min(1.0, self._fade + dt / SCENE_FADE_IN_S)
+        else:
+            return False
+        self.setWindowOpacity(smoothstep(self._fade))
+        return True
+
     # ----- position
+    def _screen_geometry(self, x: int, y: int) -> Optional[QRect]:
+        scr = QGuiApplication.screenAt(QRect(x, y, self.win_w, self.win_h).center())
+        return scr.availableGeometry() if scr is not None else None
+
     def _default_position(self, screen=None):
         scr = screen or QApplication.primaryScreen()
         if scr is None:
             return 0, 0
-        g = scr.availableGeometry()
-        return g.x() + g.width() - 2 - self.win, g.y() + g.height() - 2 - self.win
+        return self.scene.default_position(scr.availableGeometry(), self.win_w, self.win_h)
 
     def _keep_visible(self, x: int, y: int) -> tuple:
         """Clamp a window position so the whole object stays on its screen."""
-        scr = QGuiApplication.screenAt(QRect(x, y, self.win, self.win).center())
-        if scr is None:                       # that screen is gone
+        g = self._screen_geometry(x, y)
+        if g is None:                         # that screen is gone
             return self._default_position()
-        g = scr.availableGeometry()
-        m = int((CX - R_OUT) * self.zoom)     # the transparent margin may hang off
-        x = max(g.left() - m, min(x, g.right() + 1 - self.win + m))
-        y = max(g.top() - m, min(y, g.bottom() + 1 - self.win + m))
-        return x, y
+        return self.scene.keep_visible(x, y, g, self.zoom, self.win_w, self.win_h)
 
     def _restore_position(self):
         x, y = self._default_position()
+        scr = QApplication.primaryScreen()
         try:
             d = json.loads(WINDOW_JSON.read_text())
-            x, y = int(d["x"]), int(d["y"])
-            if d.get("v", 1) < 2:
-                # saved by the old 264 x 292 globe: keep its centre in place
-                x, y = x + 132 - int(CX), y + 142 - int(CY)
-        except (OSError, ValueError, KeyError, TypeError):
+            if isinstance(d, dict) and scr is not None:
+                pos = self.scene.restore_position(d, scr.availableGeometry(),
+                                                  self.win_w, self.win_h)
+                if pos is not None:
+                    x, y = pos
+        except (OSError, ValueError):
             pass
         self.move(*self._keep_visible(x, y))
 
     def _save_position(self):
+        """Merge this scene's position into window.json, keeping the other
+        scenes' keys."""
+        try:
+            d = json.loads(WINDOW_JSON.read_text())
+            d = d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            d = {}
+        d.update(self.scene.position_record(self.x(), self.y()))
         try:
             HOME.mkdir(parents=True, exist_ok=True)
-            WINDOW_JSON.write_text(json.dumps({"x": self.x(), "y": self.y(), "v": 2}))
+            WINDOW_JSON.write_text(json.dumps(d))
         except OSError:
             pass
 
@@ -2465,7 +2768,9 @@ class Beacon(QWidget):
             forced, fleet = self._forced, []
         else:                                     # live: the lens arms asking itself
             forced, fleet = None, live_sessions(now)
-        if self.lens.poll(fleet, now, forced):
+        self._shown_forced = forced
+        changed = self.lens.poll(fleet, now, forced)
+        if self.scene.sync(self.lens, forced) or changed:
             self._kick()
 
     # ----- frames
@@ -2479,15 +2784,20 @@ class Beacon(QWidget):
         now = time.monotonic()
         dt = min(MAX_DT, max(0.0, now - self._last_tick))
         self._last_tick = now
+        fading = self._step_fade(dt)
         self.lens.tick(dt, time.time(), self._pointer_near)
+        self.scene.step(dt, self.lens, self._pointer_near)
+        self._update_mask()
         label_busy = self._step_hover(dt)
-        fps = self.lens.frame_rate(label_busy)
-        if fps == 30 and self.lens.shown == "asking":
-            self.update(path_dirty_rect(self.A.sc))   # only the shimmer moves
+        fps, rect = self.scene.frame(self.lens, label_busy or fading)
+        if rect is not None:                      # only part of the scene moves
+            z = self.zoom
+            self.update(QRectF(rect.x() * z, rect.y() * z, rect.width() * z,
+                               rect.height() * z).toAlignedRect())
         else:
             self.update()
         if fps == 0:
-            self._timer.stop()                # idle and resting cost nothing
+            self._timer.stop()                # still scenes cost nothing
         else:
             interval = 16 if fps == 60 else 33
             if self._timer.interval() != interval:
@@ -2514,32 +2824,27 @@ class Beacon(QWidget):
         return waiting or abs(self._hover_a - target) > 0.002 or abs(self._hover_v) > 0.01
 
     def _place_label(self):
-        m = self.lens.row.marks.get(self._hover_id) if self._hover_id else None
-        if m is None or not m.live or self._hover_a < 0.01 or self._dragging:
+        text = self.scene.label_text(self.lens, self._hover_id) if self._hover_id else None
+        if text is None or self._hover_a < 0.01 or self._dragging or self._fade < 1.0:
             if self.label.isVisible():
                 self.label.hide()
             return
-        gap, y = label_anchor(m, self.A.sc)
         origin = self.mapToGlobal(QPointF(0, 0))
         scr = self.screen().availableGeometry() if self.screen() else None
-        z = self.zoom                         # gap and y are in unzoomed points
-        mirror = scr is not None and origin.x() + CX * z < scr.center().x()   # left half
-        edge_x = origin.x() + (CX + (gap if mirror else -gap)) * z
-        self.label.place(m.folder, STATE_WORD.get(m.state, m.state),
-                         edge_x, origin.y() + y * z, mirror, _clamp(self._hover_a))
+        self.scene.place_label(self.label, self._hover_id, self.lens, origin, self.zoom,
+                               scr, _clamp(self._hover_a))
 
     def paintEvent(self, ev):
         p = QPainter(self)
         p.scale(self.zoom, self.zoom)         # all drawing below is in unzoomed points
         hover = self._hover_id if self._hover_a > 0.01 else None
-        render_scene(p, self.lens.pal, self.A, self.lens.row.visible(), hover)
+        self.scene.paint(p, self.lens, hover)
         p.end()
 
     # ----- pointer
     def _set_pointer(self, pos: Optional[QPointF]):
-        near = pos is not None and math.hypot(pos.x() - CX, pos.y() - CY) <= NEAR_R
-        key = (hit_marker(pos.x(), pos.y(), self.lens.row.visible(), self.A.sc)
-               if pos is not None else None)
+        near = pos is not None and self.scene.pointer_near(pos.x(), pos.y())
+        key = self.scene.hover_key(pos.x(), pos.y(), self.lens) if pos is not None else None
         if near != self._pointer_near or key != self._hover_pending:
             self._pointer_near = near
             if key != self._hover_pending:
@@ -2550,12 +2855,12 @@ class Beacon(QWidget):
         if ev.button() != Qt.LeftButton:
             return
         pos = ev.position() / self.zoom       # pointer in unzoomed points
-        kind, key = press_target(pos.x(), pos.y(), self.lens.row.visible(), self.A.sc)
+        kind, key = self.scene.press_target(pos.x(), pos.y(), self.lens)
         # Keep the raw window position too: dragging moves the window by it.
         self._press = (ev.position(), ev.globalPosition(), kind, key)   # target decided now
         self._dragging = False
         if kind is not None:
-            self.A.pressed = True                 # a small physical "press"
+            self.scene.set_pressed(self.lens, kind, key, True)
             self._kick()
 
     def mouseMoveEvent(self, ev):
@@ -2566,7 +2871,7 @@ class Beacon(QWidget):
         delta = ev.globalPosition() - start_global
         if not self._dragging and math.hypot(delta.x(), delta.y()) >= CLICK_SLOP:
             self._dragging = True
-            self.A.pressed = False
+            self.scene.set_pressed(self.lens, self._press[2], self._press[3], False)
             self._kick()
         if self._dragging:
             self.move((ev.globalPosition() - start_local).toPoint())
@@ -2577,10 +2882,15 @@ class Beacon(QWidget):
             return
         _, _, kind, key = self._press
         self._press = None
-        self.A.pressed = False
+        self.scene.set_pressed(self.lens, kind, key, False)
         self._kick()
         if self._dragging:
             self._dragging = False
+            g = self._screen_geometry(self.x(), self.y())
+            if g is not None:
+                self.move(*self.scene.drop(self.x(), self.y(), g, self.zoom,
+                                           self.win_w, self.win_h))
+                self._update_mask()
             self._save_position()
             return
         rec = self.lens.click_session(kind, key)
@@ -2696,6 +3006,11 @@ def main():
     sound_actions = {m: action(label, lambda _=False, m=m: w.set_sound_mode(m),
                                parent=sound_menu, group=sounds, checkable=True)
                      for m, label in SOUND_MODES.items()}
+    scene_menu = menu.addMenu("Scene")
+    scenes = QActionGroup(scene_menu)
+    scene_actions = {n: action(title, lambda _=False, n=n: w.set_scene(n),
+                               parent=scene_menu, group=scenes, checkable=True)
+                     for n, (title, _where) in SCENES.items()}
     size_menu = menu.addMenu("Size")
     sizes = QActionGroup(size_menu)
     size_actions = {n: action(label, lambda _=False, n=n: w.set_size(n),
@@ -2707,13 +3022,14 @@ def main():
     def sync_checks():                        # keys can change the mode too
         mode_actions[w.mode()].setChecked(True)
         sound_actions[w.sound_mode].setChecked(True)
+        scene_actions[w._switch_to or w.scene_name].setChecked(True)
         size_actions[w.size_name].setChecked(True)
     menu.aboutToShow.connect(sync_checks)
     sync_checks()
 
     tray.setContextMenu(menu)
     tray.setToolTip("Beacon — when Claude needs you, the beacon turns to you")
-    tray._refs = (menu, modes, sounds, sizes, keep)  # keep from GC
+    tray._refs = (menu, modes, sounds, scenes, sizes, keep)  # keep from GC
     tray.show()
 
     app.exec()

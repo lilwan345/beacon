@@ -1,6 +1,7 @@
 """Scenes: the lens stays pixel-identical, and the scene machinery works."""
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -30,3 +31,8 @@ def _check_golden(render):
 def test_lens_render_scene_is_pixel_identical(qapp):
     """render_scene draws exactly what it drew before scenes existed."""
     _check_golden(B.render_scene)
+
+
+def test_lens_scene_is_pixel_identical(qapp):
+    """...and so does the Lens scene, the path the window paints through."""
+    _check_golden(B.LensScene().render)
