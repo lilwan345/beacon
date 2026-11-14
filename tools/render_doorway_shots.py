@@ -124,6 +124,73 @@ def assets(folder: Path) -> None:
 
 
 # ------------------------------------------------------- compare (shots/)
+# The mockup's desk content, so the real-size frames are judged next to
+# busy content (rule 4), not only over flat colour.
+TERMINAL = [("~/projects/ledger \u276f claude", (222, 224, 230)),
+            ("  Reading src/reconcile.py", (140, 142, 148)),
+            ("  Reading tests/test_reconcile.py", (140, 142, 148)),
+            ("  Updating the matcher so refunds pair with their original charge.", (222, 224, 230)),
+            ("  \u2713 Edited src/reconcile.py  (+18 \u22126)", (120, 200, 130)),
+            ("  Running pytest -q", (140, 142, 148)),
+            ("  42 passed in 1.84s", (120, 200, 130)),
+            ("  Next I want to run the migration against the staging copy.", (222, 224, 230)),
+            ("  Bash(python manage.py migrate --database staging)", (140, 142, 148)),
+            ("  Allow this command?  1 Yes   2 Yes, always   3 No", (222, 224, 230)),
+            ("  refund matching: 214 pairs, 3 unmatched (all under $2)", (140, 142, 148)),
+            ("  staging copy restored from 09:12 snapshot", (140, 142, 148)),
+            ("  migration 0042_refund_link touches 2 tables", (140, 142, 148))]
+DOCUMENT = ["Net revenue grew 6.2% quarter over quarter. Most of the lift came from repeat",
+            "buyers in the home category, while average order value stayed flat.",
+            "",
+            "Refund timing moved about $41k from September into October. Once refunds are",
+            "matched to their original charge, the September dip disappears and the trend",
+            "reads as a steady climb.",
+            "",
+            "Two things are still open. First, the marketplace fee change landed mid-quarter, so",
+            "July is not directly comparable. Second, the staging ledger has not been reconciled",
+            "against the bank file yet.",
+            "",
+            "The table below splits the change into volume, price and mix. Volume explains",
+            "roughly two thirds of the movement; mix explains most of the rest."]
+
+
+def _mono(p: QPainter, px: float) -> None:
+    from PySide6.QtGui import QFont
+    f = QFont()
+    f.setFamilies(["Menlo", "SF Mono", "Monaco", "Courier"])
+    f.setPixelSize(round(px))
+    p.setFont(f)
+
+
+def desk_content(p: QPainter, win: QRectF, bg: str) -> None:
+    """Terminal output or a document inside the desk pane's window."""
+    if bg == "dark":
+        _mono(p, 12)
+        for i, (line, col) in enumerate(TERMINAL):
+            p.setPen(QColor(*col))
+            p.drawText(QRectF(win.x() + 15, win.y() + 12 + i * 19.2, 700, 18),
+                       Qt.AlignLeft | Qt.AlignVCenter, line)
+    else:
+        text(p, QRectF(win.x() + 64, win.y() + 36, 600, 30), "Q3 revenue bridge", 23,
+             QColor(30, 30, 32), bold=True, align=Qt.AlignLeft | Qt.AlignVCenter)
+        for i, line in enumerate(DOCUMENT):
+            text(p, QRectF(win.x() + 64, win.y() + 78 + i * 22, 620, 20), line, 13.5,
+                 QColor(40, 40, 44), align=Qt.AlignLeft | Qt.AlignVCenter)
+
+
+def menubar_labels(p: QPainter, x: float, y: float, w: float, bg: str) -> None:
+    col = QColor(235, 235, 240) if bg != "light" else QColor(30, 30, 32)
+    app = {"dark": "Terminal", "light": "Pages", "busy": "Finder"}[bg]
+    cx = x + 12
+    for i, item in enumerate((app, "Shell", "Edit", "View")):
+        width = 58 if i == 0 else 44
+        text(p, QRectF(cx, y, width, 24), item, 13, col, bold=i == 0,
+             align=Qt.AlignLeft | Qt.AlignVCenter)
+        cx += width + (10 if i == 0 else 0)
+    text(p, QRectF(x + w - 120, y, 108, 24), "Fri 9:41", 13, col,
+         align=Qt.AlignRight | Qt.AlignVCenter)
+
+
 def desk_pane(p: QPainter, x: float, y: float, row: D.DoorRow, bg: str, mirrored=False,
               hover=None) -> None:
     """The mockup's left pane: a 712 x 520 crop of a screen's edge with the
@@ -139,9 +206,15 @@ def desk_pane(p: QPainter, x: float, y: float, row: D.DoorRow, bg: str, mirrored
         p.fillRect(win, TERM if bg == "dark" else WHITE)
         bar = QColor(43, 43, 43) if bg == "dark" else QColor(242, 242, 242)
         p.fillRect(QRectF(win.x(), win.y(), win.width(), 28), bar)
+        for i, col in enumerate(((255, 95, 87), (254, 188, 46), (40, 200, 64))):
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(*col))
+            p.drawEllipse(QRectF(win.x() + 12 + i * 20, win.y() + 8, 12, 12))
+        desk_content(p, QRectF(win.x(), win.y() + 28, win.width(), win.height() - 28), bg)
     menubar = {"dark": QColor(30, 30, 32), "light": QColor(246, 246, 246),
                "busy": QColor(255, 255, 255, 70)}[bg]
     p.fillRect(QRectF(x, y, w, 24), menubar)
+    menubar_labels(p, x, y, w, bg)
     draw_slab(p, row, x + w, y + 330, 1, hover, mirrored, left=x)
     if hover:
         draw_label(p, row, hover, x + w, y + 330, 1, x + 6, x + w - 6, mirrored, left=x)
@@ -272,6 +345,13 @@ def sequence_shot():
     return RS.painted(1200.0, 1080.0, TERM, paint)
 
 
+def hero_card(p: QPainter, rect: QRectF) -> None:
+    """The mockup's hero framing: a rounded terminal-coloured card."""
+    p.setPen(Qt.NoPen)
+    p.setBrush(TERM)
+    p.drawRoundedRect(rect, 12, 12)
+
+
 def compare_shots(out: Path) -> None:
     """The mockup's shots/, rendered by Qt (same names, same layout)."""
     for st in B.STATES:
@@ -283,6 +363,6 @@ def compare_shots(out: Path) -> None:
     RS.save(shot(D.held_row("asking", 5)), "sessions-5", out)
     RS.save(shot(D.held_row("asking", 3), hover="c"), "hover", out)
     RS.save(shot(D.held_row("asking", 3), "light", mirrored=True), "edge-left", out)
-    RS.save(single(ask, 4, (440.0, 520.0), bg=TERM), "asking-hero", out)
+    RS.save(single(ask, 3, (440.0, 520.0), bg=PAGE, backdrop=hero_card), "asking-hero", out)
     RS.save(overview(), "overview", out)
     RS.save(sequence_shot(), "asking-sequence", out)
