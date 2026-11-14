@@ -49,6 +49,28 @@ straight to that session's terminal.
   <img src="assets/fleet@2x.png" alt="Three sessions as markers on the bezel; the asking one sits at 6 o'clock under the light path, with its hover label" width="560">
 </p>
 
+### Scenes — Lens or Doorway
+
+The lens is one look. **Scene ▸ Doorway** in the menu-bar menu swaps it for
+a second one, live, with a short fade: a matte black slab of wall set flush
+into the right (or, after a drag, left) edge of the screen, with one plain
+door per session. You read it like a quiet house at night, by the light
+under each door: a bright line and drifting shadows while Claude works, a
+dimmer line when it's idle, the door left a crack open when a turn is done,
+ajar and dark on an error. When Claude needs you, that door swings open
+toward you and the doorway fills with amber light, landing on the same
+moment as the bell. Same states, same arming, same clicks; only the look
+changes. The choice is remembered, and Size works for both.
+
+<p align="center">
+  <img src="assets/doorway/states@2x.png" alt="The Doorway scene's six states — working, asking, idle, done, confused, resting" width="860">
+</p>
+
+Each scene is a small object (`Scene` in `beacon.py`) that owns its window
+size, click mask, screen position, drawing and hit areas, so the state logic
+(`Lens`) never changes for a new look. The Doorway lives in
+`scene_doorway.py`.
+
 ## Design
 
 1. **The metaphor is the function.** A lighthouse exists to signal
