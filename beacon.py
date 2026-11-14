@@ -66,7 +66,7 @@ from PySide6.QtGui import (
     QPainter, QColor, QBrush, QPen, QLinearGradient, QRadialGradient,
     QConicalGradient, QPainterPath, QFont, QFontDatabase, QFontMetricsF,
     QPixmap, QIcon, QImage, QRegion, QAction, QActionGroup, QGuiApplication,
-    QPolygonF,
+    QPolygonF, QCursor,
 )
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
 
@@ -2913,6 +2913,13 @@ class Beacon(QWidget):
     def leaveEvent(self, ev):
         self._set_pointer(None)
 
+    def contextMenuEvent(self, ev):
+        """Right-click (or two-finger click) on the object opens the same menu
+        as the menu-bar icon."""
+        menu = getattr(self, "menu", None)
+        if menu is not None:
+            menu.popup(ev.globalPos())
+
     def keyPressEvent(self, ev):
         k = ev.key()
         if k == Qt.Key_Escape:
@@ -3039,7 +3046,15 @@ def main():
     menu.aboutToShow.connect(sync_checks)
     sync_checks()
 
-    tray.setContextMenu(menu)
+    # The menu is opened by hand instead of with tray.setContextMenu(menu).
+    # On macOS 27 Qt 6.9 crashes inside its own status-item code as soon as a
+    # menu attached that way starts tracking (it asks a non-mouse event for a
+    # click count). Popping the same QMenu up ourselves avoids that path.
+    def show_menu(*_):
+        sync_checks()
+        menu.popup(QCursor.pos())
+    tray.activated.connect(show_menu)
+    w.menu = menu                             # right-click on the object opens it too
     tray.setToolTip("Beacon — when Claude needs you, the beacon turns to you")
     tray._refs = (menu, modes, sounds, scenes, sizes, keep)  # keep from GC
     tray.show()
