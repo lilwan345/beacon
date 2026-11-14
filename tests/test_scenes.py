@@ -438,3 +438,16 @@ def test_scene_choice_persists(qapp, tmp_path, monkeypatch):
         w2.close()
         w2.label.close()
 
+
+def test_doorway_tools_run(qapp):
+    """The doorway shots tool imports and its asking sequence rings once."""
+    import importlib.util
+    sys.path.insert(0, str(ROOT / "tools"))
+    spec = importlib.util.spec_from_file_location("render_doorway_shots",
+                                                  ROOT / "tools" / "render_doorway_shots.py")
+    rd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rd)
+    frames, bell = rd.sequence(times=(0.5, 2.0, 4.0))
+    assert [round(t, 1) for t, *_ in frames] == [0.5, 2.0, 4.0]
+    assert frames[0][1] == 0.0 and frames[-1][1] == 70.0
+    assert 1.0 < bell < 2.5

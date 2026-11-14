@@ -17,7 +17,19 @@ terminal, a white document and a busy wallpaper, plus the asking sequence,
 the hover label and the marker classes, to compare side by side with the
 design mockup's screenshots.
 
-Run:  QT_QPA_PLATFORM=offscreen python3 tools/render_shots.py [--compare DIR]
+--scene doorway renders the Doorway scene instead (scene_doorway.py), into
+assets/doorway/:
+
+    state-<state>.png  each state's held look at real size (the slab only,
+                       transparent background)
+    states.png         all six states at 2.2x, labelled (README image)
+    asking.png         the asking moment at 3x
+    fleet.png          three sessions, the middle one asking, with its label
+
+and with --compare DIR the frames of the mockup's shots/ folder (same names).
+
+Run:  QT_QPA_PLATFORM=offscreen python3 tools/render_shots.py [--scene lens|doorway]
+                                                              [--compare DIR]
 """
 
 from __future__ import annotations
@@ -251,10 +263,18 @@ def sequence_strip():
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Render Beacon's states to PNGs.")
+    ap.add_argument("--scene", choices=sorted(B.SCENES), default="lens",
+                    help="which scene to render (default: lens)")
     ap.add_argument("--compare", type=Path, metavar="DIR",
                     help="also write the design-review frames into DIR")
     args = ap.parse_args()
     QApplication([])
+    if args.scene == "doorway":
+        import render_doorway_shots as RD
+        RD.assets(ASSETS / "doorway")
+        if args.compare:
+            RD.compare_shots(args.compare)
+        return
     for st in B.STATES:
         save(per_state(st), f"state-{st}", ASSETS)
     save(states_grid(), "states", ASSETS)
