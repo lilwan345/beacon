@@ -34,7 +34,9 @@ the session that needs you (or the only one there is). Drag to move.
 
 The lens is one scene. Scene > Doorway in the menu swaps in a second look
 from scene_doorway.py (a slab of wall with one door per session) that runs
-on the same state logic; see the "scenes" section below.
+on the same state logic; see the "scenes" section below. Ferro and
+Heliostat are two more scenes drawn by WebGL2 pages in web/, hosted by
+scene_web.py (docs/WEB_SCENES.md).
 Keys (when focused): 1-6 force a state, 0 live, T tour, Esc hide.
 
 Self-contained: stdlib + PySide6 (+ pyobjc on macOS). Writes to ~/.beacon/,
@@ -2442,6 +2444,24 @@ class Scene:
                     zoom: float, scr: Optional[QRect], alpha: float) -> None:
         raise NotImplementedError
 
+    # ----- hosting (only scenes that put their own widgets in the window,
+    # like the web scenes in scene_web.py, need these)
+    def attach(self, window: "Beacon") -> None:
+        """The scene has become the window's scene; the window already has
+        this scene's size and position."""
+
+    def detach(self) -> None:
+        """The window is dropping this scene: remove anything attach added."""
+
+    # True if the window must get a new native window after this scene
+    # (a web scene sets NSWindow flags that cannot be undone).
+    fresh_window_after = False
+
+    def ready_to_show(self) -> bool:
+        """After a scene switch, may the window fade in yet? A web scene
+        waits until its page has drawn."""
+        return True
+
 
 class LensScene(Scene):
     """The Beacon Lens: everything above this section, unchanged."""
@@ -2528,8 +2548,31 @@ class LensScene(Scene):
 # name -> (menu title, "module:Class"). Scenes other than the lens live in
 # their own files next to this one and are imported when first chosen.
 SCENES = {"lens": ("Lens", None),
-          "doorway": ("Doorway", "scene_doorway:DoorwayScene")}
+          "doorway": ("Doorway", "scene_doorway:DoorwayScene"),
+          "ferro": ("Ferro", "scene_web:FerroScene"),            # web pages in web/
+          "heliostat": ("Heliostat", "scene_web:HeliostatScene")}
 DEFAULT_SCENE = "lens"
+
+
+def is_web_scene(name: str) -> bool:
+    """True for a scene drawn by a web page (Qt WebEngine)."""
+    where = SCENES.get(name, (None, None))[1]
+    return bool(where) and where.startswith("scene_web:")
+
+
+def prepare_web_engine(prefs: dict) -> None:
+    """Call before the QApplication exists. Qt WebEngine needs shared OpenGL
+    contexts, and that can only be switched on now; it costs nothing until a
+    web view exists. WebEngine itself is imported here only when Beacon
+    starts in a web scene, so Lens and Doorway users never load it (choosing
+    a web scene later imports it then)."""
+    QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
+    if is_web_scene(scene_from_prefs(prefs)):
+        try:
+            import scene_web
+            scene_web.preload()
+        except Exception:                     # noqa: BLE001 - make_scene reports and falls back
+            pass
 
 
 def make_scene(name: str) -> Scene:
@@ -2609,6 +2652,7 @@ class Beacon(QWidget):
         self._fade = 1.0                          # window opacity while switching
 
         self._restore_position()
+        self.scene.attach(self)
 
         self._timer = QTimer(self)                # frames; stopped when nothing moves
         self._timer.setTimerType(Qt.PreciseTimer)
@@ -2668,6 +2712,10 @@ class Beacon(QWidget):
 
     def _swap_scene(self, name: str):
         """The instant part of a scene switch (the window is faded out)."""
+        old = self.scene
+        old.detach()
+        if old.fresh_window_after:
+            self._fresh_native_window()
         self.scene = make_scene(name)
         self.scene_name = name = self.scene.name  # the lens, if that scene failed to load
         self.scene.sync(self.lens, self._shown_forced, snap=True)
@@ -2675,9 +2723,25 @@ class Beacon(QWidget):
         self.label.hide()
         self._apply_zoom()
         self._restore_position()
+        self.scene.attach(self)
         self.prefs["scene"] = name
         save_prefs(self.prefs)
         self.update()
+
+    def _fresh_native_window(self):
+        """Give this widget a new NSWindow (while it is faded out). A web
+        scene sets NSWindow.ignoresMouseEvents by hand, and macOS has no way
+        back to a window's starting state, in which clicks pass through its
+        transparent pixels; the Lens and Doorway masks rely on that state."""
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        was_visible = self.isVisible()
+        handle.destroy()
+        if was_visible:
+            self.setWindowOpacity(0.0)
+            self.show()
+            _float_above_all(self)
 
     def _step_fade(self, dt: float) -> bool:
         """Advance a scene switch. Returns True while it is still running."""
@@ -2688,7 +2752,8 @@ class Beacon(QWidget):
                 if name != self.scene_name:
                     self._swap_scene(name)
         elif self._fade < 1.0:
-            self._fade = min(1.0, self._fade + dt / SCENE_FADE_IN_S)
+            if self._fade > 0.0 or self.scene.ready_to_show():   # a web page draws first
+                self._fade = min(1.0, self._fade + dt / SCENE_FADE_IN_S)
         else:
             return False
         self.setWindowOpacity(smoothstep(self._fade))
@@ -2982,6 +3047,7 @@ def tray_icon(state: str) -> QIcon:
 
 
 def main():
+    prepare_web_engine(load_prefs())
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
     w = Beacon()

@@ -1,0 +1,1528 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beacon Ferro</title>
+<script>
+  // Embed mode (?embed=1) is how the Beacon app loads this page. Flag it before the first
+  // paint so the black page background and the mock desktop never flash up.
+  if (new URLSearchParams(location.search).get('embed') === '1') document.documentElement.classList.add('embed');
+</script>
+<style>
+  :root{
+    --ink:#e9e6df; --ink-dim:rgba(233,230,223,.55);
+    --panel:rgba(22,22,24,.62); --panel-line:rgba(255,255,255,.09);
+    --amber:#ffb15a;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;color:var(--ink);
+    font:13px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+
+  /* ---------- mock desktop ---------- */
+  #desk{position:absolute;inset:0;overflow:hidden}
+  .wall{position:absolute;inset:0;transition:opacity .5s}
+  #desk[data-bg="dark"] .wall-dark{opacity:1}
+  #desk[data-bg="light"] .wall-light{opacity:1}
+  #desk[data-bg="busy"] .wall-busy{opacity:1}
+  .wall-dark,.wall-light,.wall-busy{opacity:0}
+  .wall-dark{background:
+      radial-gradient(120% 90% at 70% 110%, #1b1f27 0%, #0c0d10 55%, #050506 100%)}
+  .wall-light{background:linear-gradient(180deg,#dfe3e8,#cfd5dc)}
+  .wall-busy{background:linear-gradient(180deg,#1d2b6b 0%,#6a3c96 34%,#d4577a 58%,#f59e5b 74%,#f7c76c 84%)}
+
+  .menubar{position:absolute;left:0;right:0;top:0;height:24px;display:flex;align-items:center;gap:18px;padding:0 14px;
+    font-size:13px;letter-spacing:.1px;z-index:5;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+  #desk[data-bg="dark"] .menubar{background:rgba(20,20,22,.55);color:#e8e8e8}
+  #desk[data-bg="light"] .menubar{background:rgba(246,246,248,.7);color:#1d1d1f}
+  #desk[data-bg="busy"] .menubar{background:rgba(255,255,255,.22);color:#fff}
+  .menubar b{font-weight:600}
+  .menubar .sp{flex:1}
+
+  .win{position:absolute;border-radius:11px;overflow:hidden;box-shadow:0 22px 60px rgba(0,0,0,.45),0 0 0 .5px rgba(0,0,0,.4)}
+  .win .bar{height:28px;display:flex;align-items:center;gap:8px;padding:0 12px}
+  .win .bar i{width:12px;height:12px;border-radius:50%;display:block}
+  .win .bar i:nth-child(1){background:#ff5f57}.win .bar i:nth-child(2){background:#febc2e}.win .bar i:nth-child(3){background:#28c840}
+  .term{background:#1c1c1e;color:#d5d5d5;font:12.5px/1.6 ui-monospace,Menlo,monospace}
+  .term .bar{background:#2a2a2c}
+  .term pre{margin:0;padding:10px 16px;white-space:pre}
+  .term .g{color:#8f8f8f}.term .ok{color:#7cc77a}.term .y{color:#e8e8e8}
+  .doc{background:#fff;color:#1d1d1f}
+  .doc .bar{background:#f3f3f5;border-bottom:1px solid #e3e3e6}
+  .doc .page{padding:34px 64px;font:15px/1.65 Georgia,"Times New Roman",serif;color:#2a2a2c}
+  .doc .page h1{font:600 26px/1.2 -apple-system,BlinkMacSystemFont,sans-serif;margin:0 0 14px;color:#111}
+  .doc .page p{margin:0 0 12px;max-width:62ch}
+  .finder{background:rgba(250,250,252,.92);color:#222}
+  .finder .bar{background:rgba(236,236,240,.9)}
+  .icons{position:absolute;right:18px;top:40px;display:grid;grid-template-columns:repeat(2,74px);gap:16px 8px;z-index:1}
+  .icons div{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+  .icons span{width:48px;height:48px;border-radius:11px;display:block;box-shadow:0 4px 10px rgba(0,0,0,.3)}
+
+  /* ---------- the object: everything it draws, glow and shadow included, comes out of one canvas ---------- */
+  .beacon{position:absolute;width:420px;height:420px;pointer-events:none}
+  .beacon canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #desk .beacon.onDesk{left:50%;bottom:0;margin-left:-210px}
+
+  /* ---------- controls ---------- */
+  #hud{position:absolute;right:18px;top:40px;z-index:20;width:268px;padding:14px 14px 12px;border-radius:14px;
+    background:var(--panel);border:1px solid var(--panel-line);backdrop-filter:blur(22px) saturate(1.3);-webkit-backdrop-filter:blur(22px) saturate(1.3);
+    box-shadow:0 18px 50px rgba(0,0,0,.35)}
+  #hud h2{margin:0 0 2px;font-size:15px;font-weight:600;letter-spacing:.1px}
+  #hud .sub{color:var(--ink-dim);font-size:12px;margin:0 0 12px}
+  #hud .row{margin:0 0 11px}
+  #hud .lab{font-size:11.5px;color:var(--ink-dim);margin:0 0 5px}
+  .seg{display:flex;flex-wrap:wrap;gap:4px}
+  .seg button{flex:1 1 auto;min-width:0;appearance:none;border:0;border-radius:8px;padding:6px 8px;font:500 12px/1 inherit;font-family:inherit;
+    color:var(--ink);background:rgba(255,255,255,.07);cursor:pointer;transition:background .2s,color .2s}
+  .seg button:hover{background:rgba(255,255,255,.13)}
+  .seg button[aria-pressed="true"]{background:#f1ede4;color:#141414}
+  .seg button.ask[aria-pressed="true"]{background:var(--amber);color:#1a1006}
+  .seg button:focus-visible{outline:2px solid var(--amber);outline-offset:1px}
+  #hud .note{font-size:11.5px;color:var(--ink-dim);margin:4px 0 0}
+
+  /* ---------- grid & demo ---------- */
+  body.mode-grid #desk,body.mode-grid #hud{display:none}
+  #grid{display:none;position:absolute;inset:0;background:#0a0a0b;padding:22px 26px}
+  body.mode-grid #grid{display:block}
+  #grid h1{margin:0 0 12px;font-size:17px;font-weight:600;color:#ece9e2}
+  #grid .cells{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:14px;height:calc(100% - 40px)}
+  #grid .cell{position:relative;border-radius:12px;background:radial-gradient(90% 80% at 50% 100%,#17191e,#0d0e10 70%);overflow:hidden}
+  #grid .cell .beacon{left:50%;bottom:0}
+  #grid .cell .cap{position:absolute;left:14px;top:11px;font-size:13px;font-weight:600;color:#ece9e2}
+  #grid .cell .cap span{display:block;font-weight:400;font-size:12px;color:rgba(236,233,226,.55);margin-top:2px}
+
+  body.bare #hud{display:none}
+  body.bare.mode-demo #desk .menubar, body.bare.mode-demo #desk .win, body.bare.mode-demo #desk .icons{display:none}
+  body.mode-demo #desk .beacon.onDesk{left:50%;margin-left:0;transform-origin:50% 100%}
+  @media (prefers-reduced-motion: reduce){ .wall{transition:none} }
+
+  /* ---------- embed: only the object, on a transparent page ---------- */
+  html.embed, html.embed body{background:transparent;margin:0;overflow:hidden}
+  html.embed #desk, html.embed #hud, html.embed #grid{display:none}
+  /* the scene is square: the largest square that fits, standing on the bottom edge */
+  html.embed .beacon.embedHost{position:fixed;bottom:0;
+    width:min(100vw,100vh);height:min(100vw,100vh);left:calc((100vw - min(100vw,100vh))/2)}
+</style>
+</head>
+<body>
+<div id="desk" data-bg="dark">
+  <div class="wall wall-dark"></div>
+  <div class="wall wall-light"></div>
+  <div class="wall wall-busy">
+    <svg width="100%" height="100%" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMax slice" style="position:absolute;inset:0">
+      <defs>
+        <radialGradient id="sun" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#fff4d6"/><stop offset=".55" stop-color="#ffd38a"/><stop offset="1" stop-color="#ffb46a" stop-opacity="0"/></radialGradient>
+        <linearGradient id="m1" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#7b3f8f"/><stop offset="1" stop-color="#3b1f5c"/></linearGradient>
+        <linearGradient id="m2" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#2f5d8a"/><stop offset="1" stop-color="#1a2f52"/></linearGradient>
+        <linearGradient id="m3" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#0f6a6a"/><stop offset="1" stop-color="#083c45"/></linearGradient>
+        <linearGradient id="lake" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#f3a35f"/><stop offset=".4" stop-color="#b9577a"/><stop offset="1" stop-color="#2a2453"/></linearGradient>
+      </defs>
+      <circle cx="790" cy="420" r="150" fill="url(#sun)"/>
+      <path d="M0 470 L120 390 L210 430 L330 330 L430 410 L520 360 L640 440 L760 350 L880 420 L1000 340 L1110 400 L1200 360 L1200 800 L0 800Z" fill="url(#m1)"/>
+      <path d="M0 540 L90 480 L200 520 L300 450 L420 520 L560 470 L680 530 L820 460 L940 520 L1060 470 L1200 520 L1200 800 L0 800Z" fill="url(#m2)"/>
+      <rect x="0" y="585" width="1200" height="215" fill="url(#lake)"/>
+      <path d="M0 600 L140 560 L260 600 L380 570 L520 610 L0 640Z" fill="url(#m3)"/>
+      <path d="M700 610 L840 565 L980 600 L1100 560 L1200 590 L1200 650 L700 640Z" fill="url(#m3)"/>
+      <g fill="#fff" opacity=".35"><rect x="560" y="640" width="160" height="2" rx="1"/><rect x="600" y="660" width="90" height="2" rx="1"/><rect x="520" y="690" width="240" height="2" rx="1"/></g>
+    </svg>
+  </div>
+
+  <div class="menubar"><b id="mbApp">Terminal</b><span>Shell</span><span>Edit</span><span>View</span><span>Window</span><span class="sp"></span><span>Fri 9:41</span></div>
+
+  <!-- dark: terminal -->
+  <div class="win term bgset" data-for="dark" style="left:40px;top:58px;width:640px;height:330px">
+    <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="g">~/projects/ledger</span> <span class="y">❯ claude</span>
+<span class="g">  Reading src/reconcile.py</span>
+<span class="g">  Reading tests/test_reconcile.py</span>
+<span class="y">  Updating the matcher so refunds pair with their original charge.</span>
+<span class="ok">  ✓ Edited src/reconcile.py  (+18 −6)</span>
+<span class="g">  Running pytest -q</span>
+<span class="ok">  42 passed in 1.84s</span>
+<span class="y">  Next I want to run the migration against the staging copy.</span>
+<span class="g">  Bash(python manage.py migrate --database staging)</span>
+<span class="y">  Allow this command?  1 Yes   2 Yes, always   3 No</span></pre>
+  </div>
+
+  <!-- light: document -->
+  <div class="win doc bgset" data-for="light" style="left:120px;top:48px;width:860px;height:740px">
+    <div class="bar"><i></i><i></i><i></i></div>
+    <div class="page">
+      <h1>Q3 close notes</h1>
+      <p>Revenue recognised in September includes the deferred annual plans moved from August. The reconciliation script now pairs each refund with its original charge, which removes the duplicate credits we saw in the July export.</p>
+      <p>Open items: the staging migration needs a dry run before Friday, and the FX table for the two new markets still uses month-end rates rather than daily averages. Both are noted in the tracker.</p>
+      <p>Cash collected trails bookings by eleven days on average. Most of the gap sits in invoices issued in the last week of the month, so the timing effect should reverse in October.</p>
+      <p>Next steps are a variance bridge for the board pack and a short note on the change in refund handling for the audit file.</p>
+      <p>Revenue recognised in September includes the deferred annual plans moved from August. The reconciliation script now pairs each refund with its original charge.</p>
+      <p>Open items: the staging migration needs a dry run before Friday, and the FX table for the two new markets still uses month-end rates rather than daily averages.</p>
+    </div>
+  </div>
+
+  <!-- busy: icons + small window -->
+  <div class="icons bgset" data-for="busy">
+    <div><span style="background:linear-gradient(135deg,#5ac8fa,#007aff)"></span>Projects</div>
+    <div><span style="background:linear-gradient(135deg,#ffd60a,#ff9f0a)"></span>Invoices</div>
+    <div><span style="background:linear-gradient(135deg,#30d158,#0a8f3c)"></span>Budget.xlsx</div>
+    <div><span style="background:linear-gradient(135deg,#ff6482,#d70015)"></span>Photos</div>
+    <div><span style="background:linear-gradient(135deg,#bf5af2,#5e2ca5)"></span>Notes</div>
+    <div><span style="background:linear-gradient(135deg,#e5e5ea,#8e8e93)"></span>Archive</div>
+  </div>
+  <div class="win finder bgset" data-for="busy" style="left:60px;top:70px;width:470px;height:260px">
+    <div class="bar"><i></i><i></i><i></i></div>
+    <div style="padding:14px 18px;font-size:12.5px;line-height:2;color:#333">
+      <div>reconcile.py</div><div>test_reconcile.py</div><div>migrations/</div><div>staging.env.example</div><div>README.md</div>
+    </div>
+  </div>
+
+  <div class="beacon onDesk" id="mainBeacon"></div>
+</div>
+
+<div id="hud" role="region" aria-label="Beacon controls">
+  <h2>Ferro</h2>
+  <p class="sub">A pool of ferrofluid that rises and turns to face you.</p>
+  <div class="row"><div class="lab">State</div><div class="seg" id="segState"></div></div>
+  <div class="row"><div class="lab">Sessions</div><div class="seg" id="segSess"></div></div>
+  <div class="row"><div class="lab">Background</div><div class="seg" id="segBg"></div></div>
+  <p class="note" id="note">Shown at real size: a 420 × 420 pt window on the bottom edge.</p>
+</div>
+
+<div id="grid"><h1>Ferro, the six states</h1><div class="cells"></div></div>
+
+<!-- ======================================================================
+     Scene pass: raymarches the tray, the pool and the column into a linear HDR,
+     premultiplied target. Glow is not drawn here; it comes from the bloom passes.
+     ====================================================================== -->
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform vec2 uRes;
+uniform float uTime;
+uniform vec3 uCamPos, uCamF, uCamR, uCamU;
+uniform float uTanHalf;
+uniform vec4 uMa[6];   // x, z, mound, rot
+uniform vec4 uMb[6];   // spike heights per hex ring w0..w3
+uniform vec4 uMc[6];   // sigma, chaos, ring spacing, peristaltic wave
+uniform vec4 uEnv0;    // top softbox, side strips, back line, rims
+uniform vec4 uEnv1;    // key, amber, amber azimuth, oxblood
+uniform vec4 uEnv2;    // tint of the white lights (rgb), softbox slide
+uniform vec4 uEnv3;    // key colour (rgb), pool rest level
+uniform vec4 uRip;     // cx, cz, radius, amp
+uniform vec2 uTw;      // twitch seed, eased fraction
+uniform vec4 uSpire;   // x, z, height, base radius (done)
+uniform float uColOn;
+uniform vec3 uP[16];   // column spine, uniform in arc length
+uniform float uS[16];
+uniform vec4 uCol;     // L, R0, -, pulse position along the spine
+uniform vec4 uCol2;    // pulse amp, pool blend k, amber, tip flash
+uniform vec3 uRC[8], uRT[8], uRN[8];   // crown centre, spine tangent, frame normal
+uniform vec4 uRP[8];   // crown: neck radius, cone height, cone base radius, cone count
+uniform vec4 uRQ[8];   // crown: rotation, tilt toward the tip, -, -
+uniform vec3 uCMin, uCMax;
+uniform vec3 uTip;
+uniform vec4 uPath;    // column foot x, z, gold path front (z), floor spill reach 0..1
+uniform float uFluidTop, uExposure, uPxW, uEmber, uSpireGlint, uShadow, uEnc;
+
+#define TAU 6.28318531
+const vec2 TO = vec2(1.62, 0.92); const float TOR = 0.86;
+const vec2 TI = vec2(1.53, 0.83); const float TIR = 0.77;
+const float TH = 0.22;
+const float FLOOR_Y = -0.16;
+
+float hash13(vec3 p3){ p3 = fract(p3*.1031); p3 += dot(p3, p3.zyx+31.32); return fract((p3.x+p3.y)*p3.z); }
+float smin(float a, float b, float k){ float h = clamp(0.5+0.5*(b-a)/k,0.,1.); return mix(b,a,h) - k*h*(1.-h); }
+float smax(float a, float b, float k){ return -smin(-a,-b,k); }
+float sdRR(vec2 p, vec2 b, float r){ vec2 q = abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
+float sdBox(vec3 p, vec3 b){ vec3 q = abs(p)-b; return length(max(q,0.))+min(max(q.x,max(q.y,q.z)),0.); }
+float maxc(vec3 c){ return max(c.r, max(c.g, c.b)); }
+
+// concave ferrofluid cone: radius falls as (1-y/H)^1.6, a needle tip over a filleted base
+float sdHorn(vec2 q, float H, float Rb){
+  if (q.y >= H) return length(q - vec2(0., H));
+  float u = 1. - max(q.y, 0.)/H;
+  float rr = Rb*pow(u, 1.6);
+  float dr = Rb*1.6*pow(u, 0.6)/H;
+  return (q.x - rr)/sqrt(1. + dr*dr);
+}
+
+// a thin-walled vessel: low slab, 0.02 bevel
+float sdTray(vec3 p){
+  float d2 = sdRR(p.xz, TO, TOR);
+  float dy = abs(p.y + TH*0.5) - TH*0.5;
+  const float bv = 0.02;
+  vec2 w = vec2(d2 + bv, dy + bv);
+  float outer = min(max(w.x,w.y),0.) + length(max(w,0.)) - bv;
+  float di = sdRR(p.xz, TI, TIR);
+  float cav = max(di, FLOOR_Y - p.y);
+  return smax(outer, -cav, 0.02);
+}
+
+float hBase(vec2 p, float di){
+  float h = uEnv3.w;
+  for (int i=0;i<6;i++){
+    vec4 a = uMa[i];
+    if (a.z < 0.001) continue;
+    vec2 d = p - a.xy; float s = uMc[i].x;
+    h += a.z * 0.11 * exp(-dot(d,d)/(s*s));
+  }
+  if (uRip.w > 0.0005){
+    float r = length(p - uRip.xy); float x = r - uRip.z;
+    h += uRip.w * exp(-x*x/0.018) * cos(x*20.);
+  }
+  h += 0.018 * exp(di/0.03);
+  return h;
+}
+
+float sdSpikes(vec3 p, float hb){
+  float d = 1e3;
+  for (int i=0;i<6;i++){
+    vec4 w = uMb[i];
+    if (max(max(w.x,w.y),max(w.z,w.w)) < 0.003) continue;
+    vec4 a = uMa[i]; vec4 c = uMc[i];
+    vec2 q = p.xz - a.xy; float r = length(q); float R1 = c.z;
+    if (r > R1*3.6) continue;
+    float k = min(floor(r/R1 + 0.5), 3.);
+    float H; vec2 ctr; float idx = 0.;
+    if (k < 0.5){ H = w.x; ctr = a.xy; }
+    else {
+      float N = 6.*k; float sec = TAU/N;
+      float rot = a.w + (mod(k,2.) > 0.5 ? 0. : 0.5*sec);
+      float ang = atan(q.y, q.x) - rot;
+      idx = floor(ang/sec + 0.5);
+      float angC = idx*sec + rot;
+      ctr = a.xy + k*R1*vec2(cos(angC), sin(angC));
+      H = k < 1.5 ? w.y : (k < 2.5 ? w.z : w.w);
+      // peristalsis: a slow three-lobed wave travels round the crown
+      H *= mix(1., 0.6 + 0.4*sin(angC*3. - uTime*0.8 + float(i)*1.7), c.w);
+    }
+    vec2 tilt = vec2(0.);
+    float ch = c.y;
+    if (ch > 0.001){
+      vec3 sd = vec3(idx + 13.*k, float(i)*7.1, 0.);
+      float h0 = hash13(sd + vec3(0.,0.,uTw.x)), h1 = hash13(sd + vec3(0.,0.,uTw.x+1.));
+      H *= mix(1., 0.15 + 1.45*mix(h0, h1, uTw.y), ch);
+      vec2 t0 = vec2(hash13(sd+vec3(3.,1.,uTw.x)), hash13(sd+vec3(5.,2.,uTw.x)));
+      vec2 t1 = vec2(hash13(sd+vec3(3.,1.,uTw.x+1.)), hash13(sd+vec3(5.,2.,uTw.x+1.)));
+      tilt = (mix(t0,t1,uTw.y) - 0.5) * 0.16 * ch;
+    }
+    float Rb = min(0.11, 0.028 + 0.2*H) + ch*0.016;
+    H *= smoothstep(1.2, 2.8, Rb/uPxW);          // footprint prefilter: sub-pixel cones melt into the pool
+    if (H < 0.004) continue;
+    vec3 lp = vec3(p.x - ctr.x, p.y - hb, p.z - ctr.y);
+    lp.xz -= tilt * clamp(lp.y/H, 0., 1.);
+    float dc = sdHorn(vec2(length(lp.xz), lp.y), H, Rb) - ch*0.016;
+    d = min(d, dc);
+  }
+  return d;
+}
+
+float sdFluid(vec3 p){
+  float di = sdRR(p.xz, TI, TIR);
+  float hb = hBase(p.xz, di);
+  float d = smin((p.y - hb)*0.85, sdSpikes(p, hb), 0.045);
+  if (uSpire.z > 0.004){
+    vec3 lp = vec3(p.x - uSpire.x, p.y - hb, p.z - uSpire.y);
+    d = smin(d, sdHorn(vec2(length(lp.xz), lp.y), uSpire.z, uSpire.w)*0.9, 0.08);
+  }
+  return max(d, di - 0.012);
+}
+
+// ---------- the column: a tapering neck carrying eight stacked crowns ----------
+float colR(float t){
+  float u = max(1.-t, 0.);
+  float neck = 1. - 0.2*exp(-pow((t-0.5)/0.2, 2.));
+  float foot = 1. + 0.8*exp(-t*22.);
+  return uCol.y * pow(u, 1.1) * neck * foot;
+}
+float sdTube(vec3 p, out float s){
+  float best = 1e9; s = 0.;
+  for (int i=0;i<15;i++){
+    vec3 a = uP[i]; vec3 ba = uP[i+1]-a; vec3 pa = p-a;
+    float h = clamp(dot(pa,ba)/max(dot(ba,ba),1e-6), 0., 1.);
+    vec3 v = pa - ba*h; float dd = dot(v,v);
+    if (dd < best){ best = dd; s = mix(uS[i], uS[i+1], h); }
+  }
+  return sqrt(best) - colR(clamp(s/max(uCol.x,1e-3), 0., 1.));
+}
+float sdColumn(vec3 p){
+  float s; float d = sdTube(p, s);
+  for (int k=0;k<8;k++){
+    vec4 P = uRP[k]; if (P.y < 0.004) continue;
+    vec3 q = p - uRC[k]; vec3 T = uRT[k];
+    float a = dot(q, T);
+    vec3 rv = q - a*T; float r = length(rv);
+    float reach = P.x + P.y;
+    float bnd = max(r - reach - P.z, abs(a) - reach*0.6 - P.z);   // lower bound on the distance to this crown
+    if (bnd > d) continue;
+    vec3 N = uRN[k]; vec3 B = cross(T, N);
+    float psi = atan(dot(rv,B), dot(rv,N));
+    float sec = TAU/P.w; float rot = uRQ[k].x;
+    float pc = rot + floor((psi - rot)/sec + 0.5)*sec;
+    vec3 e = cos(pc)*N + sin(pc)*B;
+    float tl = uRQ[k].y;
+    vec3 ax = e*cos(tl) + T*sin(tl);
+    vec3 lq = q - e*(P.x*0.8);
+    float y = dot(lq, ax); float x = length(lq - y*ax);
+    float dc = max(sdHorn(vec2(x, y), P.y, P.z), -y - 0.6*P.x);
+    d = smin(d, dc, 0.022);
+  }
+  return d * 0.8;
+}
+float colS(vec3 p){ float s; sdTube(p, s); return s; }
+float colBox(vec3 p){ vec3 c = 0.5*(uCMin+uCMax), h = 0.5*(uCMax-uCMin); return sdBox(p-c, h); }
+
+vec2 map(vec3 p){
+  float dt = sdTray(p);
+  float fb = p.y > uFluidTop ? p.y - uFluidTop + 0.015 : -1.;
+  float df = fb > 0. ? fb : sdFluid(p);
+  if (uColOn > 0.5){
+    float k = uCol2.y;
+    if (colBox(p) < df + k){
+      float dc = sdColumn(p);
+      if (fb > 0. && fb < dc + k) df = sdFluid(p);
+      df = smin(df, dc, k);
+    }
+  }
+  return dt < df ? vec2(dt, 0.) : vec2(df, 1.);
+}
+
+vec3 calcNormal(vec3 p, float e){
+  const vec2 k = vec2(1.,-1.);
+  return normalize(k.xyy*map(p+k.xyy*e).x + k.yyx*map(p+k.yyx*e).x + k.yxy*map(p+k.yxy*e).x + k.xxx*map(p+k.xxx*e).x);
+}
+vec3 colNormal(vec3 p){
+  const vec2 k = vec2(1.,-1.); const float e = 0.002;
+  return normalize(k.xyy*sdColumn(p+k.xyy*e) + k.yyx*sdColumn(p+k.yyx*e) + k.yxy*sdColumn(p+k.yxy*e) + k.xxx*sdColumn(p+k.xxx*e));
+}
+float calcAO(vec3 p, vec3 n){
+  float occ = 0., sca = 1.;
+  for (int i=0;i<4;i++){
+    float h = 0.012 + 0.05*float(i);
+    occ += (h - map(p + n*h).x)*sca; sca *= 0.75;
+  }
+  return clamp(1. - 3.2*occ, 0., 1.);
+}
+
+// ---------- the studio ----------
+float gAmbS = 1., gOxS = 1.;   // share of amber / oxblood the surface being shaded may take
+float bandW(float x, float hw, float soft){ return (1. - smoothstep(hw, hw + soft, abs(x))) * hw/(hw + 0.5*soft); }
+float stripV(float az, float el, float a0, float hw, float soft){
+  float da = abs(mod(az - a0 + 3.14159265, TAU) - 3.14159265);
+  return bandW(da, hw, soft) * smoothstep(-0.32, -0.10, el) * (1. - smoothstep(0.85, 1.15, el));
+}
+vec3 env(vec3 d, float rough){
+  float az = atan(d.x, d.z);
+  float el = asin(clamp(d.y, -1., 1.));
+  float ab = abs(az);
+  float soft = 0.004 + rough;
+  float amb = clamp(uEnv1.y, 0., 1.) * gAmbS;
+  vec3 white = uEnv2.rgb;
+  vec3 cool = vec3(0.62, 0.78, 1.0);
+  vec3 amber = vec3(1.0, 0.50, 0.14);
+  vec3 col = mix(vec3(0.0015,0.0016,0.0019), vec3(0.008,0.009,0.011)*white, smoothstep(-0.2, 0.9, d.y)) * (0.35 + uEnv0.x);
+  // overhead softbox; in idle it slides slowly from side to side
+  if (d.y > 0.12){
+    vec2 q = d.xz / d.y;
+    vec2 e = abs(q - vec2(uEnv2.w, -0.25)) - vec2(1.0, 0.36);
+    float m = 1. - smoothstep(-soft*3. - 0.05, soft*3. + 0.07, max(e.x, e.y));
+    col += white * m * 7.0 * uEnv0.x;
+  }
+  // two tall strips flanking the viewer
+  float sf = stripV(az, el, -0.86, 0.045, soft*1.4) + stripV(az, el, 0.86, 0.045, soft*1.4);
+  col += mix(white, vec3(1.0,0.80,0.58), amb) * sf * 26.0 * uEnv0.y;
+  // two rim strips behind
+  float sr = stripV(az, el, -2.42, 0.05, soft*2.) + stripV(az, el, 2.42, 0.05, soft*2.);
+  col += mix(cool * 2.6 * uEnv0.w, amber * 15.0, amb) * sr;
+  // the back of the studio as the pool sees it: one hard line
+  float back = smoothstep(1.6, 2.5, ab);
+  float band = bandW(el - 0.300, 0.0009, 0.0005 + rough*1.2) * back;
+  vec3 bc = mix(white, amber, amb);
+  col += bc * band * (6.0 + 4.*amb) * uEnv0.z;
+  col += bc * smoothstep(0.302, 0.335, el) * (1. - smoothstep(0.36, 0.5, el)) * back * 0.05 * uEnv0.z;
+  float bda = 3.14159265 - ab;
+  float lowBack = exp(-bda*bda/(2.*0.42*0.42)) * smoothstep(0.12, -0.06, el) * smoothstep(-1.0, -0.35, el);
+  col += (cool * 0.9 * uEnv0.w + amber * 7.0 * amb) * lowBack;
+  // key: a small hard source up and to the right (warm, or silver in done)
+  float kd = dot(d, normalize(vec3(0.55, 0.66, 0.52)));
+  col += uEnv3.rgb * smoothstep(0.9982 - rough*0.4, 0.9996, kd) * 40. * uEnv1.x;
+  // amber key: a large source that swings round behind the column
+  float ae = 0.62;
+  vec3 ad = vec3(sin(uEnv1.z)*cos(ae), sin(ae), cos(uEnv1.z)*cos(ae));
+  col += amber * pow(max(dot(d, ad), 0.), 40.) * 18. * amb;
+  // oxblood underlight
+  float ox = uEnv1.w * gOxS;
+  col += vec3(0.30, 0.028, 0.022) * smoothstep(0.45, -0.25, d.y) * smoothstep(0.4, 2.4, ab) * 2.0 * ox;
+  col += vec3(0.42, 0.04, 0.03) * stripV(az, el, 2.42, 0.06, soft*2.) * 1.6 * ox;
+  return col;
+}
+
+vec2 boxHit(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax){
+  vec3 inv = 1./rd;
+  vec3 t0 = (bmin - ro)*inv, t1 = (bmax - ro)*inv;
+  vec3 tmin = min(t0,t1), tmax = max(t0,t1);
+  return vec2(max(max(tmin.x,tmin.y),tmin.z), min(min(tmax.x,tmax.y),tmax.z));
+}
+
+// emissive gold band that runs up the neck
+vec3 bandLight(vec3 p, float F){
+  float s = colS(p);
+  return vec3(1.0,0.58,0.22) * 2.6 * uCol2.x * exp(-pow((s - uCol.w)/0.08, 2.)) * (0.3 + 0.7*F);
+}
+
+vec3 shadeColumnHit(vec3 p, vec3 rd){
+  vec3 n = colNormal(p);
+  float F = 0.045 + 0.955*pow(1.-max(dot(n,-rd), 0.), 5.);
+  return env(reflect(rd, n), uPxW*1.5) * F + bandLight(p, F);
+}
+
+vec3 shade(vec3 p, vec3 rd, float mat, float t){
+  vec3 n = calcNormal(p, 0.0006 + 0.00004*t);
+  vec3 v = -rd;
+  float ao = calcAO(p, n);
+  float amb = clamp(uEnv1.y, 0., 1.);
+  if (mat > 0.5){
+    float wc = 0.;
+    if (uColOn > 0.5 && colBox(p) < 0.05) wc = 1. - smoothstep(0.004, 0.05, sdColumn(p));
+    // ripples run out from the column's foot and break up the gold path
+    if (amb > 0.01 && n.y > 0.8 && wc < 0.5){
+      vec2 dv = p.xz - uPath.xy; float rr = length(dv);
+      float w = sin(rr*30. - uTime*4.2)*0.6 + sin(rr*47. - uTime*6.1 + 1.3)*0.4;
+      vec2 g = dv/max(rr,1e-3) * 0.035 * w * amb * smoothstep(0.45, 0.8, rr);
+      n = normalize(n + vec3(g.x, 0., g.y));
+    }
+    float ndv = max(dot(n, v), 0.);
+    vec3 r = reflect(rd, n);
+    float F = 0.045 + 0.955*pow(1.-ndv, 5.);
+    vec3 refl = env(r, uPxW*1.1);
+    // the pool mirrors the column; a cone-traced reflection, so thin needles blur instead of stippling
+    if (uColOn > 0.5 && n.y > 0.5 && wc < 0.5){
+      vec2 tb = boxHit(p, r, uCMin, uCMax);
+      if (tb.x < tb.y && tb.y > 0.){
+        float tt = max(tb.x, 0.005), mr = 1e9, tm = tt;
+        for (int i=0;i<36;i++){
+          vec3 q = p + r*tt; float d = sdColumn(q);
+          float rr2 = d/(tt*0.025 + 0.002); if (rr2 < mr){ mr = rr2; tm = tt; }
+          if (d < 0.003){ mr = 0.; tm = tt; break; }
+          tt += max(d, 0.008); if (tt > tb.y) break;
+        }
+        float cv = 1. - smoothstep(0., 1., mr);
+        if (cv > 0.) refl = mix(refl, shadeColumnHit(p + r*tm, r) * exp(-tm*0.7) / max(F, 0.05) * 0.85, cv);
+      }
+    }
+    vec3 c = refl * F * mix(1., ao, 0.9);
+    c += vec3(0.0016, 0.0016, 0.0019) * ao;
+    if (uColOn > 0.5){
+      // the gold path: an anisotropic streak from the column's foot to the front lip, toward the viewer
+      if (n.y > 0.5 && wc < 0.5){
+        float dx = (p.x - uPath.x) + n.x*0.45;
+        float wd = 0.022 + 0.03*clamp((p.z - uPath.y - 0.3)/0.5, 0., 1.);
+        float along = smoothstep(uPath.y + 0.25, TI.y, p.z);
+        float front = 1. - smoothstep(uPath.z - 0.15, uPath.z, p.z);
+        float dash = 0.35 + 0.65*pow(0.5 + 0.5*sin(p.z*70. - uTime*5. + n.x*30.), 2.);
+        c += vec3(1.0,0.50,0.14) * 4.0 * exp(-pow(dx/wd, 2.)) * along * front * amb * dash;
+      }
+      if (wc > 0.){
+        c += bandLight(p, F) * wc;
+        // the catchlight: a source behind the viewer, seen only where the tip faces you
+        float tipW = exp(-dot(p-uTip, p-uTip)/0.05);
+        c += vec3(1.0,0.86,0.62) * 8. * uCol2.w * tipW * (0.25 + smoothstep(0.85, 0.99, dot(r, normalize(uCamPos - p)))) * wc;
+      }
+    }
+    return c;
+  }
+  // polished basalt vessel
+  float innerW = 1. - smoothstep(-0.005, 0.03, sdRR(p.xz, TI, TIR));   // inner wall and inner lip
+  gAmbS = mix(0.2, 1., innerW); gOxS = mix(0.3, 1., innerW);
+  float g = hash13(floor(p*420.)) * 0.6 + hash13(floor(p*90.)) * 0.4;
+  vec3 alb = vec3(0.016, 0.0165, 0.018) * (0.7 + 0.6*g);
+  float ndv = max(dot(n, v), 0.);
+  vec3 r = reflect(rd, n);
+  float F = 0.035 + 0.965*pow(1.-ndv, 5.);
+  vec3 spec = env(r, 0.025 + 0.02*g) * F;
+  float outerWall = (1. - innerW) * (1. - smoothstep(0.4, 0.8, n.y));
+  spec *= 1. - 0.5*outerWall;
+  float top = max(n.y, 0.)*uEnv0.x*0.9 + 0.15;
+  vec3 dif = alb * (top + 0.4*uEnv0.y) + vec3(0.30,0.03,0.02)*alb*8.*uEnv1.w*gOxS*max(-n.y*0.3+0.4,0.);
+  dif += vec3(1.0,0.55,0.18) * alb * 0.8 * amb * gAmbS * max(dot(n, normalize(vec3(sin(uEnv1.z),0.3,cos(uEnv1.z)))), 0.);
+  vec3 c = (dif + spec) * ao;
+  // where the gold path reaches the front lip, the lip catches it
+  if (uColOn > 0.5){
+    float dx = p.x - uPath.x;
+    float lip = exp(-pow(dx/0.07, 2.)) * smoothstep(0.55, 0.9, p.z/TO.y) * smoothstep(-0.05, 0.0, p.y);
+    c += vec3(1.0,0.56,0.20) * 2.6 * lip * smoothstep(0.0, 0.25, uPath.w) * amb;
+  }
+  gAmbS = 1.; gOxS = 1.;
+  return c;
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy / uRes)*2. - 1.;
+  vec3 ro = uCamPos;
+  vec3 rd = normalize(uCamF + uv.x*uTanHalf*uCamR + uv.y*uTanHalf*uCamU);
+  vec3 bmin = vec3(-TO.x-0.04, -TH-0.02, -TO.y-0.04), bmax = vec3(TO.x+0.04, max(uFluidTop, 0.035)+0.01, TO.y+0.04);
+  if (uColOn > 0.5){ bmin = min(bmin, uCMin); bmax = max(bmax, uCMax); }
+  vec2 tb = boxHit(ro, rd, bmin, bmax);
+  vec4 o = vec4(0.);
+  float tHit = 1e9;
+  float px = uTanHalf*2.0/uRes.y;
+  if (tb.x < tb.y && tb.y > 0.){
+    float t = max(tb.x, 0.); float tEnd = tb.y;
+    float minR = 1e9, tMin = t, mat = 0.; bool hit = false;
+    for (int i=0;i<140;i++){
+      vec3 p = ro + rd*t; vec2 m = map(p); float d = m.x;
+      float rr = d/(t*px); if (rr < minR){ minR = rr; tMin = t; mat = m.y; }
+      if (d < 0.00025*t){ hit = true; mat = m.y; break; }
+      float stp = d;
+      if (p.y < uFluidTop + 0.01 && p.y > uEnv3.w - 0.05) stp = min(stp, 0.028);
+      t += stp; if (t > tEnd) break;
+    }
+    if (hit){ o = vec4(shade(ro + rd*t, rd, mat, t), 1.); tHit = t; }
+    else if (minR < 1.0){
+      // coverage at silhouettes from the closest approach: one premultiply, no dark fringe
+      float cov = clamp(1. - minR, 0., 1.);
+      o = vec4(shade(ro + rd*tMin, rd, mat, tMin) * cov, cov); tHit = tMin;
+    }
+  }
+  // the floor the vessel stands on: a soft contact shadow, and in asking the gold spill that reaches toward you
+  if (rd.y < 0.){
+    float tf = (-TH - ro.y)/rd.y;
+    if (tf > 0. && (o.a < 0.999)){
+      vec3 pf = ro + rd*tf;
+      float dtr = sdRR(pf.xz, TO, TOR);
+      float sh = dtr > 0. ? (0.42*exp(-dtr/0.05) + 0.16*exp(-dtr/0.3)) : 0.;
+      vec4 fl = vec4(0., 0., 0., sh * uShadow * smoothstep(-1.0, -0.94, uv.y));
+      if (uColOn > 0.5 && uPath.w > 0.001 && dtr > -0.005 && pf.z > 0.3){
+        float zl = max(dtr, 0.);
+        float dx = pf.x - uPath.x;
+        float w = 0.08 + 0.32*zl;
+        float fan = exp(-pow(dx/w, 2.));
+        float reach = uPath.w * 2.6;
+        float along = (0.35 + 0.65*exp(-zl/0.6)) * (1. - smoothstep(reach - 0.5, reach, zl));
+        float caus = 0.5 + 0.5*sin(dx*34. + 3.*sin(pf.z*7. - uTime*1.9) + uTime*0.7) * sin(pf.z*21. - uTime*2.6 + 2.*sin(dx*13.));
+        float ac = 0.35 * fan * along * (0.55 + 0.45*caus) * smoothstep(0.0, 0.04, zl) * smoothstep(-1.0, -0.86, uv.y);
+        vec3 ec = vec3(1.0, 0.40, 0.07) * 1.7 * (0.55 + 0.9*caus);
+        fl = vec4(ec*ac, ac) + (1. - ac)*fl;
+      }
+      o = o + (1. - o.a)*fl;
+    }
+  }
+  // point emitters: the tip ember (asking) and the spire's catchlight (done). The halo around them is bloom.
+  if (uEmber > 0.001 || uSpireGlint > 0.001){
+    vec3 gp = uEmber > 0.001 ? uTip : vec3(uSpire.x, uEnv3.w + 0.16 + uSpire.z, uSpire.y);
+    float I = uEmber > 0.001 ? uEmber : uSpireGlint;
+    vec3 gc = uEmber > 0.001 ? vec3(1.0, 0.70, 0.38) : vec3(0.88, 0.94, 1.0);
+    float tg = dot(gp - ro, rd);
+    if (tg < tHit + 0.12){
+      float gd = length(cross(rd, gp - ro))/max(tg, 0.1);
+      float pr = uTanHalf*2.0/630.;   // halo sizes are set for the 630 px shipping canvas, so every resolution looks alike
+      vec3 e = gc * I * (exp(-pow(gd/max(px*1.4, pr*1.2), 2.)) + 0.10*exp(-pow(gd/(pr*5.), 2.)));
+      // the flash when a gold band reaches the tip: a hot core and a wide breath of light
+      if (uEmber > 0.001) e += vec3(1.0, 0.78, 0.50) * uCol2.w * (5.0*exp(-pow(gd/(pr*3.), 2.)) + 0.9*exp(-pow(gd/(pr*13.), 2.)));
+      o.rgb += e; o.a = o.a + (1. - o.a)*clamp(maxc(e), 0., 1.);
+    }
+  }
+  fragColor = vec4(o.rgb * uExposure * uEnc, o.a);
+}
+</script>
+<script id="vs" type="x-shader/x-vertex">#version 300 es
+in vec2 aPos; void main(){ gl_Position = vec4(aPos, 0., 1.); }
+</script>
+<!-- bright pass / 2x2 box downsample: thr = 0 makes it a plain downsample -->
+<script id="fsDown" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform sampler2D uTex; uniform vec2 uOut; uniform vec2 uTexel; uniform float uThr; uniform float uDec;
+void main(){
+  vec2 uv = gl_FragCoord.xy/uOut;
+  vec3 c = 0.25*(texture(uTex, uv + uTexel*vec2(-1.,-1.)).rgb + texture(uTex, uv + uTexel*vec2(1.,-1.)).rgb
+               + texture(uTex, uv + uTexel*vec2(-1.,1.)).rgb + texture(uTex, uv + uTexel*vec2(1.,1.)).rgb) * uDec;
+  float br = max(c.r, max(c.g, c.b));
+  float k = uThr > 0. ? max(br - uThr, 0.)/max(br, 1e-4) : 1.;
+  fragColor = vec4(c*k, 1.);
+}
+</script>
+<!-- 9-tap gaussian, five bilinear fetches -->
+<script id="fsBlur" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform sampler2D uTex; uniform vec2 uOut; uniform vec2 uDir;
+void main(){
+  vec2 uv = gl_FragCoord.xy/uOut;
+  vec3 c = texture(uTex, uv).rgb * 0.2270270;
+  c += (texture(uTex, uv + uDir*1.3846154).rgb + texture(uTex, uv - uDir*1.3846154).rgb) * 0.3162162;
+  c += (texture(uTex, uv + uDir*3.2307692).rgb + texture(uTex, uv - uDir*3.2307692).rgb) * 0.0702703;
+  fragColor = vec4(c, 1.);
+}
+</script>
+<!-- composite: tonemap the object un-premultiplied, add bloom, write a valid premultiplied colour -->
+<script id="fsComp" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+out vec4 fragColor;
+uniform sampler2D uScene, uB1, uB2, uB3;
+uniform vec2 uOut; uniform float uDec, uBloom, uWarm;
+vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0., 1.); }
+void main(){
+  vec2 uv = gl_FragCoord.xy/uOut;
+  vec4 s = texture(uScene, uv); s.rgb *= uDec;
+  vec3 b3 = texture(uB3, uv).rgb;
+  vec3 bl = (texture(uB1, uv).rgb*0.55 + texture(uB2, uv).rgb*0.45 + b3*0.40) * uBloom;
+  vec2 eg = min(uv, 1. - uv);
+  bl *= smoothstep(0., 0.10, min(eg.x, eg.y));                  // never let the glow touch the window edge
+  vec3 glw = 1. - exp(-bl);
+  vec3 gd = pow(glw, vec3(1./2.2));
+  vec3 objL = s.a > 0.0005 ? aces(s.rgb/s.a) : vec3(0.);
+  vec3 od = pow(min(objL + glw, 1.), vec3(1./2.2));
+  // a dark amber shade under the glow, so on a white desktop the asking colour still reads (over black it is nearly nothing)
+  float sh = clamp(dot(b3, vec3(0.3,0.5,0.2))*1.4, 0., 1.) * 0.25 * uWarm * smoothstep(0., 0.10, min(eg.x, eg.y));
+  vec4 acc = vec4(vec3(120., 60., 10.)/255.*sh, sh);
+  vec4 g = vec4(gd, max(gd.r, max(gd.g, gd.b)));
+  acc = g + (1. - g.a)*acc;
+  vec4 obj = vec4(od*s.a, s.a);
+  fragColor = obj + (1. - obj.a)*acc;
+}
+</script>
+
+<script>
+window.__dbg = [];
+window.addEventListener('error', e => { window.__dbg.push('ERR '+e.message+' @'+e.lineno); const d=document.getElementById('dbg'); if(d) d.textContent=window.__dbg.join('\n'); });
+(() => {
+'use strict';
+const Q = new URLSearchParams(location.search);
+const STATES = ['working','asking','idle','done','confused','resting'];
+const LABEL = {working:'Working', asking:'Asking', idle:'Idle', done:'Done', confused:'Confused', resting:'Resting'};
+const BLURB = {working:'a crown churns round the pool', asking:'it climbs out and turns to you', idle:'a slow swell, a sliding light', done:'one silver spire, then a ring', confused:'crooked spikes, oxblood light', resting:'the pool sinks, one hairline'};
+
+// ---------- camera (shared by shader and 2D fallback) ----------
+const CAM = { pos:[0, 5.3, 13.6], target:[0, 1.42, 0], tanHalf:0.172 };
+const v3 = {
+  sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],
+  mul:(a,s)=>[a[0]*s,a[1]*s,a[2]*s], dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],
+  cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
+  len:(a)=>Math.hypot(a[0],a[1],a[2]), norm:(a)=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l];},
+  mix:(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t]
+};
+CAM.f = v3.norm(v3.sub(CAM.target, CAM.pos));
+CAM.r = v3.norm(v3.cross(CAM.f, [0,1,0]));
+CAM.u = v3.cross(CAM.r, CAM.f);
+function project(P){ // -> [0..1] canvas coords, y down
+  const v = v3.sub(P, CAM.pos); const z = v3.dot(v, CAM.f);
+  return [ (v3.dot(v, CAM.r)/z/CAM.tanHalf + 1)/2, (1 - v3.dot(v, CAM.u)/z/CAM.tanHalf)/2 ];
+}
+
+// ---------- easing & springs ----------
+const clamp = (x,a,b)=>Math.min(b,Math.max(a,x));
+const sstep = (a,b,x)=>{ const t = clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+const eio = t => t<.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2;
+const esine = t => -(Math.cos(Math.PI*clamp(t,0,1))-1)/2;
+const seg = (t,a,b,f=eio)=>f(clamp((t-a)/(b-a),0,1));
+
+// The demo only uses 1, 3 and 5 sessions; the app can send 0 to 6, so 2, 4 and 6 are filled in
+// between the concept's own values (spacing and magnet scale shrink as the pool gets busier).
+const MAX_MAG = 6;
+const SPACING = {0:[], 1:[0], 2:[-0.55,0.55], 3:[-0.95,0,0.95], 4:[-1.08,-0.36,0.36,1.08],
+  5:[-1.12,-0.56,0,0.56,1.12], 6:[-1.15,-0.69,-0.23,0.23,0.69,1.15]};
+const MAG_SCALE = {1:1, 2:0.88, 3:0.78, 4:0.68, 5:0.6, 6:0.52};
+const PRIMARY = {0:0, 1:0, 2:1, 3:2, 4:2, 5:3, 6:3};
+const OTHERS = ['working','idle','working','idle','working'];
+const FPS = {working:30, asking:60, idle:8, done:12, confused:30, resting:0};
+const TRANS = {working:2.0, asking:4.0, idle:2.5, done:6.0, confused:2.0, resting:3.0};
+// embed mode
+const FLEET_STATES = ['working','asking','idle','done','confused'];
+// The lights follow one overall state: no session = resting, otherwise the highest state,
+// asking > confused > working > done > idle (the same order as Beacon's docs/STATE_RULES.md).
+const STATE_RANK = {asking:5, confused:4, working:3, done:2, idle:1};
+function overallState(fleet){
+  let best = 'resting';
+  for (const f of fleet) if (best === 'resting' || STATE_RANK[f.state] > STATE_RANK[best]) best = f.state;
+  return best;
+}
+const VESSEL = {hx:1.62, hz:0.92, r:0.86, h:0.22};   // outer size of the tray, as in the shader (TO, TOR, TH)
+const SNAP_T = 6.0;        // seconds simulated on the first setFleet: every entrance is over by then
+const DONE_STILL_T = 8.0;   // a done session is motionless after its spire, melt and ripple (about 7.5 s)
+const EMBED_MAX_PX = 1700;  // canvas backing store cap, per side
+// the column: eight stacked crowns, each rotated half a step from the one below
+// stem (V), bend (A), face segment (F) lengths. Five crowns on the stem, three on the face.
+const STEM_V = 2.3, STEM_A = 0.8, STEM_F = 0.75;
+const RINGS = [
+  {s:0.34, h:0.19, rb:0.064, m:12, tilt:0.22}, {s:0.76, h:0.185,rb:0.062, m:11, tilt:0.22},
+  {s:1.18, h:0.18, rb:0.060, m:11, tilt:0.22}, {s:1.60, h:0.175,rb:0.058, m:10, tilt:0.22},
+  {s:2.02, h:0.17, rb:0.056, m:10, tilt:0.22},
+  {s:3.10, h:0.32, rb:0.100, m:15, tilt:0.30, face:1}, {s:3.26, h:0.25, rb:0.092, m:12, tilt:0.60, face:1},
+  {s:3.42, h:0.17, rb:0.082, m:8,  tilt:0.95, face:1}];
+const PULSE_T0 = 2.9, PULSE_P = 1.1, PULSE_RUN = 0.78;
+// Embed only: a question can wait for hours. After this long, asking drops to 30 fps except
+// around each pulse's flash at the tip (it lasts ~0.1 s and would be caught at uneven brightness).
+const ASK_SLOW_AFTER = 90, ASK_SLOW_FPS = 30;
+const RESTING_SETTLE_MAX = 8.0;   // resting: draw until the light springs arrive, at most this long
+function colR(t, R0){ const u = Math.max(1-t,0); return R0*Math.pow(u,1.1)*(1-0.2*Math.exp(-(((t-0.5)/0.2)**2)))*(1+0.8*Math.exp(-t*22)); }
+
+function magTargets(st, i, N, tl, tg, out){
+  const bx = SPACING[N][i];
+  const sc = MAG_SCALE[N];
+  let x=bx, z=0, mound=0, w=[0,0,0,0], sig=0.45*sc, chaos=0, wave=0, rotSpd=0, rr=0.152;
+  if (st==='working'){
+    // an off-centre crown that churns: a hollow ring of tall cones, a three-lobed wave travelling round it
+    if (N===1){ const a = tg*(Math.PI*2/15); x = 0.80*Math.cos(a); z = 0.24*Math.sin(a); }
+    else { x = bx + 0.07*Math.cos(tg*0.7+i*1.9); z = 0.10*Math.sin(tg*0.5+i); }
+    mound = 1.0; w = [0.30,0.80,0.48,0].map(v=>v*sc); wave = 1; rotSpd = 0.12; sig = 0.46*sc; rr = 0.2*Math.max(sc,0.7);
+  } else if (st==='asking'){
+    if (N===1) x = 0.12;
+    mound = 1.6; sig = 0.5*Math.max(sc,0.8);           // a clean meniscus: no beads round the foot
+  } else if (st==='sunk'){
+    mound = 0.55; w = [0.10,0.035,0,0]; sig = 0.28;      // a small glossy bead per waiting session
+  } else if (st==='idle'){
+    mound = 1.7 + 0.7*Math.sin(tg*(Math.PI*2/6.5) + i*1.3); sig = 0.55*sc;
+  } else if (st==='done'){
+    const settle = seg(tl, 3.3, 4.6);                   // afterwards: a still circlet of beads
+    const up = seg(tl, 0.05, 0.8)*(1 - seg(tl, 3.0, 3.5));
+    mound = 1.3*up + (0.35 + 0.3*settle)*(1-up); w = [0, 0, 0.10*sc*settle, 0]; sig = 0.5*sc; rr = 0.2*Math.max(sc,0.7);
+    if (N===1) { x = 0; z = 0; }
+  } else if (st==='confused'){
+    mound = 0.8; w = [0.42,0.38,0.27,0].map(v=>v*sc); chaos = 1; sig = 0.46*sc; rr = 0.17*Math.max(sc,0.7);
+    x = bx + 0.05*Math.sin(Math.floor(tg*2.7)*12.9898); z = 0.04*Math.cos(Math.floor(tg*2.3)*78.233);
+  }
+  if (N>=5){ w[2]*=0.55; w[3]=0; }
+  out[`m${i}x`]=x; out[`m${i}z`]=z; out[`m${i}mound`]=mound; out[`m${i}sig`]=sig; out[`m${i}rr`]=rr;
+  out[`m${i}chaos`]=chaos; out[`m${i}wave`]=wave; out[`m${i}rs`]=rotSpd;
+  for (let k=0;k<4;k++) out[`m${i}w${k}`]=w[k];
+}
+// per-state studio. tint = colour of the white lights, kc = key colour. Done is the only silver-white state.
+const ENV = {
+  working: {top:1.25,strips:0.85,back:0.8, rim:1.0, key:0.8, ox:0, exp:1.0,  tr:1.00,tg:0.92,tb:0.82, kr:1.0, kg:0.80,kb:0.56, rest:-0.06,  shd:1},
+  asking:  {top:0.8, strips:1.0, back:1.0, rim:0.35,key:0.6, ox:0, exp:1.08, tr:1.00,tg:0.90,tb:0.80, kr:1.0, kg:0.80,kb:0.56, rest:-0.06,  shd:1},
+  idle:    {top:1.15,strips:0.5, back:0.7, rim:0.8, key:0.3, ox:0, exp:0.95, tr:0.70,tg:0.82,tb:1.00, kr:0.8, kg:0.88,kb:1.0,  rest:-0.06,  shd:1},
+  done:    {top:1.6, strips:1.7, back:1.3, rim:1.4, key:2.4, ox:0, exp:1.12, tr:0.85,tg:0.92,tb:1.00, kr:0.85,kg:0.92,kb:1.0,  rest:-0.06,  shd:1},
+  confused:{top:0.28,strips:0.30,back:0.25,rim:0.18,key:0.15,ox:1.0,exp:1.0, tr:1.00,tg:0.88,tb:0.84, kr:1.0, kg:0.6, kb:0.5,  rest:-0.06,  shd:1},
+  resting: {top:0.0, strips:0.0, back:0.30,rim:0.04,key:0.0, ox:0, exp:1.0,  tr:0.80,tg:0.85,tb:0.95, kr:0,   kg:0,   kb:0,    rest:-0.125, shd:0.7},
+};
+function omegaFor(key){
+  if (key==='grow') return 3.2;
+  if (key==='bend') return 3.6;
+  if (key==='spire') return 5.5;
+  if (key==='amber' || key==='amberAz') return 2.6;
+  if (key==='pathF' || key==='spill') return 4.0;
+  if (key==='softX') return 2.0;
+  if (key==='e_rest') return 1.6;
+  if (/^m\dx|^m\dz/.test(key)) return 2.4;
+  if (/chaos/.test(key)) return 5;
+  if (/w\d$|mound/.test(key)) return 4.2;
+  return 3.0;
+}
+function dampFor(key){ return key==='bend' ? 0.72 : key==='spire' ? 0.62 : 1.0; }
+
+// ---------- one Beacon view ----------
+class Ferro {
+  constructor(host, opts={}){
+    this.host = host; this.opts = opts;
+    this.canvas = document.createElement('canvas');
+    host.appendChild(this.canvas);
+    this.state = opts.state || 'working'; this.sessions = opts.sessions || 1;
+    // Embed mode: the app sends the real sessions as a "fleet", each with its own state and clock.
+    // Without a fleet the demo's own logic (one primary session plus filler states) is used.
+    this.fleet = opts.fleet || null;
+    if (this.fleet) this.sessions = this.fleet.length;
+    this.tState = 0; this.tGlobal = opts.t0 || 0; this.rot = [0,0,0,0,0,0];
+    this.springs = {}; this.lastRender = -1e9; this.dirty = true; this.transLeft = 0;
+    this.ripple = null;
+    this.cssScale = 1;
+    this.gl = null;
+    if (!Q.has('nogl')) this.initGL();
+    if (!this.gl){ this.ctx = this.canvas.getContext('2d'); }
+    else {
+      // A GPU reset (sleep, a display plugged in) takes the context away. A canvas that has had
+      // WebGL can never give a 2D context, so wait for the context to come back and rebuild then.
+      this.lost = false;
+      this.canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; this.gl = null; this.T = null; });
+      this.canvas.addEventListener('webglcontextrestored', () => {
+        this.initGL();
+        if (!this.gl) return;                      // still unusable: stay lost (the app falls back)
+        this.lost = false; this.T = null; this.allocTargets(this.canvas.width);
+        this.dirty = true;
+        if (this.onRestored) this.onRestored();
+      });
+    }
+    this.resize();
+    this.fastForward(opts.ff != null ? opts.ff : 3.0);
+  }
+  initGL(){
+    let gl = null;
+    try { gl = this.canvas.getContext('webgl2', {premultipliedAlpha:true, alpha:true, antialias:false, depth:false, stencil:false, preserveDrawingBuffer:true, powerPreference:'high-performance'}); } catch(e){}
+    if (!gl) return;
+    const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); window.__dbg.push('SHADER '+gl.getShaderInfoLog(s)); return null; } return s; };
+    const vsrc = document.getElementById('vs').textContent.trim();
+    const mkProg = (id, names) => {
+      const vs = compile(gl.VERTEX_SHADER, vsrc), fs = compile(gl.FRAGMENT_SHADER, document.getElementById(id).textContent.trim());
+      if (!vs || !fs) return null;
+      const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.bindAttribLocation(p, 0, 'aPos'); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error(gl.getProgramInfoLog(p)); return null; }
+      const U = {}; for (const n of names) U[n] = gl.getUniformLocation(p, n) || gl.getUniformLocation(p, n+'[0]');
+      return {p, U};
+    };
+    const scene = mkProg('fs', ['uRes','uTime','uCamPos','uCamF','uCamR','uCamU','uTanHalf','uMa','uMb','uMc','uEnv0','uEnv1','uEnv2','uEnv3','uRip','uTw','uSpire','uColOn','uP','uS','uCol','uCol2','uRC','uRT','uRN','uRP','uRQ','uCMin','uCMax','uTip','uPath','uFluidTop','uExposure','uPxW','uEmber','uSpireGlint','uShadow','uEnc']);
+    const down = mkProg('fsDown', ['uTex','uOut','uTexel','uThr','uDec']);
+    const blur = mkProg('fsBlur', ['uTex','uOut','uDir']);
+    const comp = mkProg('fsComp', ['uScene','uB1','uB2','uB3','uOut','uDec','uBloom','uWarm']);
+    if (!scene || !down || !blur || !comp) return;
+    const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    // HDR targets when the GPU can render to half floats; otherwise RGBA8 holding colour / 4
+    this.hdr = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+    this.enc = this.hdr ? 1.0 : 0.25;
+    this.gl = gl; this.P = {scene, down, blur, comp};
+    gl.useProgram(scene.p); const U = scene.U;
+    gl.uniform3fv(U.uCamPos, CAM.pos); gl.uniform3fv(U.uCamF, CAM.f); gl.uniform3fv(U.uCamR, CAM.r); gl.uniform3fv(U.uCamU, CAM.u);
+    gl.uniform1f(U.uTanHalf, CAM.tanHalf); gl.uniform1f(U.uEnc, this.enc);
+  }
+  makeTarget(w, h){
+    const gl = this.gl;
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    if (this.hdr) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && this.hdr){
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); this.hdr = false; this.enc = 0.25;
+      gl.useProgram(this.P.scene.p); gl.uniform1f(this.P.scene.U.uEnc, this.enc);
+      return this.makeTarget(w, h);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return {tex, fb, w, h};
+  }
+  allocTargets(W){
+    const gl = this.gl; if (!gl) return;
+    if (this.T) for (const k in this.T){ gl.deleteTexture(this.T[k].tex); gl.deleteFramebuffer(this.T[k].fb); }
+    const h = n => Math.max(1, Math.ceil(W/n));
+    this.T = { S:this.makeTarget(W,W), A1:this.makeTarget(h(2),h(2)), B1:this.makeTarget(h(2),h(2)),
+      A2:this.makeTarget(h(4),h(4)), B2:this.makeTarget(h(4),h(4)), A3:this.makeTarget(h(8),h(8)), B3:this.makeTarget(h(8),h(8)) };
+  }
+  setScale(s){ this.cssScale = s; this.resize(); }
+  resize(){
+    const dpr = window.devicePixelRatio || 1;
+    let px;
+    if (this.opts.embed){
+      // At least 2x even on a 1x screen: the fine cones sparkle at 1x, so supersample there.
+      const css = this.host.clientWidth || 420;
+      px = Math.min(Math.round(css * Math.max(dpr, 2) * (this.qScale || 1)), EMBED_MAX_PX);
+    } else {
+      const q = (Q.has('q') ? parseFloat(Q.get('q')) : (dpr >= 1.5 ? 0.75 : 1.0)) * (this.qScale || 1);
+      px = Math.min(Math.round(420 * this.cssScale * dpr * q), 1400);
+    }
+    if (this.canvas.width !== px){ this.canvas.width = px; this.canvas.height = px; this.dirty = true; if (this.gl) this.allocTargets(px); }
+  }
+  setState(s, sessions){
+    if (sessions && sessions !== this.sessions){ this.sessions = sessions; this.transLeft = 3; }
+    if (s !== this.state){
+      this.prevState = this.state; this.state = s; this.tState = 0; this.transLeft = TRANS[s];
+      if (s === 'done') this.ripple = null;
+    }
+    this.dirty = true;
+  }
+  // ---------- the real fleet (embed mode) ----------
+  // index of the session whose column is up: the first asking one in display order, or -1
+  askingIndex(){ return this.fleet ? this.fleet.findIndex(f => f.state === 'asking') : (this.state === 'asking' ? PRIMARY[this.sessions] : -1); }
+  // the session the column, the done spire and the ripple belong to
+  primary(){ if (!this.fleet) return PRIMARY[this.sessions]; return Math.max(0, this.askingIndex()); }
+  setFleet(list, snap){
+    const old = new Map((this.fleet || []).map(f => [f.key, f]));
+    const fleet = list.slice(0, MAX_MAG).map(s => {
+      const state = FLEET_STATES.includes(s && s.state) ? s.state : 'idle';
+      const key = String(s && s.key);
+      const prev = old.get(key);
+      const kept = prev && prev.state === state;
+      return {key, state, folder: String((s && s.folder) || ''), t: kept ? prev.t : 0, changed: !kept};
+    });
+    const overall = overallState(fleet);
+    const askKey = fleet.find(f => f.state === 'asking');
+    const newAskKey = askKey ? askKey.key : null;
+    if (snap){
+      // first call after load: show each state settled, without entrances
+      this.fleet = fleet; this.sessions = fleet.length; this.state = overall; this.askKey = newAskKey;
+      this.askIdx = this.askingIndex() >= 0 ? this.askingIndex() : null;
+      this.fastForward(SNAP_T);
+      this.ripple = null;
+      return;
+    }
+    const countChanged = fleet.length !== this.sessions;
+    this.fleet = fleet; this.sessions = fleet.length;
+    // a session that arrived or changed state gets the same 60 fps window the demo gives a state change
+    for (const f of fleet) if (f.changed) this.transLeft = Math.max(this.transLeft, TRANS[f.state]);
+    if (countChanged) this.transLeft = Math.max(this.transLeft, 3);
+    const keep = this.transLeft;
+    if (overall !== this.state) this.setState(overall);
+    else if (overall === 'asking' && newAskKey !== this.askKey){ this.tState = 0; this.transLeft = TRANS.asking; }   // another session took over the question: rise again from its spot
+    this.transLeft = Math.max(this.transLeft, keep);
+    this.askKey = newAskKey;
+    this.dirty = true;
+  }
+  sessionStates(){
+    if (this.fleet){
+      // while one session asks, every other session sinks to a bead (the concept's rule)
+      const a = this.askingIndex();
+      return this.fleet.map((f, i) => a >= 0 ? (i === a ? 'asking' : 'sunk') : f.state);
+    }
+    const N = this.sessions, S = this.state, p = PRIMARY[N];
+    const arr = [];
+    for (let i=0;i<N;i++){
+      if (S === 'resting') arr.push('resting');
+      else if (i === p) arr.push(S);
+      else arr.push(S === 'asking' ? 'sunk' : OTHERS[i]);
+    }
+    return arr;
+  }
+  targets(){
+    const T = {}; const N = this.sessions; const ss = this.sessionStates();
+    for (let i=0;i<MAX_MAG;i++){
+      if (i < N) magTargets(ss[i], i, N, this.fleet ? this.fleet[i].t : this.tState, this.tGlobal, T);
+      else {
+        T[`m${i}mound`]=0; T[`m${i}sig`]=0.4; T[`m${i}chaos`]=0; T[`m${i}wave`]=0; T[`m${i}rs`]=0; T[`m${i}rr`]=0.152;
+        for (let k=0;k<4;k++) T[`m${i}w${k}`]=0;
+        T[`m${i}x`] = this.springs[`m${i}x`] ? this.springs[`m${i}x`].x : 0; T[`m${i}z`]=0;
+      }
+    }
+    const asking = this.state === 'asking', tA = this.tState;
+    T.grow = asking ? seg(tA, 0.35, 2.2, esine) : 0;
+    T.bend = asking ? seg(tA, 1.3, 2.9, eio) : 0;
+    T.amber = asking ? sstep(1.2, 2.8, tA) : 0;
+    T.amberAz = asking ? 1.15 + 1.35*seg(tA, 1.2, 3.2, eio) : 1.15;
+    T.pathF = asking ? seg(tA, 1.9, 2.7, esine) : 0;       // gold path reaches the front lip at 2.7 s
+    T.spill = asking ? seg(tA, 2.6, 3.2, esine) : 0;       // and spills over it onto the floor by 3.2 s
+    const done = this.state === 'done' && this.sessions === 1;
+    T.spire = done ? seg(this.tState, 0.05, 0.75)*(1 - seg(this.tState, 3.0, 3.45)) : 0;
+    T.softX = this.state === 'idle' ? 1.15*Math.sin(this.tGlobal*(Math.PI*2/20)) : 0;
+    const e = ENV[this.state];
+    for (const k in e) T['e_'+k] = e[k];
+    return T;
+  }
+  stepSprings(T, dt){
+    for (const k in T){
+      let s = this.springs[k];
+      if (!s){ s = this.springs[k] = {x:T[k], v:0, t:T[k], w:omegaFor(k), z:dampFor(k)}; continue; }
+      s.t = T[k];                                  // kept so wantFps can tell when it has arrived
+      const a = s.w*s.w*(T[k]-s.x) - 2*s.z*s.w*s.v;
+      s.v += a*dt; s.x += s.v*dt;
+    }
+  }
+  val(k){ const s = this.springs[k]; return s ? s.x : 0; }
+  advance(dt){
+    this.tState += dt; this.tGlobal += dt; this.transLeft -= dt;
+    if (this.fleet) for (const f of this.fleet){ f.prevT = f.t; f.t += dt; }   // each session keeps its own clock
+    const T = this.targets();
+    const n = Math.max(1, Math.ceil(dt/(1/120)));
+    for (let i=0;i<n;i++) this.stepSprings(T, dt/n);
+    for (let i=0;i<MAX_MAG;i++) this.rot[i] += this.val(`m${i}rs`)*dt;
+    if (this.fleet){
+      // a done session melts into the ring ripple at 3.25 s on its own clock, as in the demo
+      const ss = this.sessionStates();
+      this.fleet.forEach((f, i) => {
+        if (ss[i] === 'done' && f.prevT < 3.25 && f.t >= 3.25) this.ripple = {x:this.val(`m${i}x`), z:this.val(`m${i}z`), t0:this.tGlobal};
+      });
+      if (this.ripple && this.tGlobal - this.ripple.t0 > 6) this.ripple = null;   // faded below what the shader draws
+      return;
+    }
+    // ripple from the done melt
+    if (this.state === 'done' && this.tState >= 3.25 && !this.ripple){
+      const p = PRIMARY[this.sessions];
+      this.ripple = {x:this.val(`m${p}x`), z:this.val(`m${p}z`), t0:this.tGlobal};
+    }
+    if (this.state !== 'done' && this.ripple && this.tGlobal - this.ripple.t0 > 4) this.ripple = null;
+  }
+  fastForward(t){
+    this.springs = {}; this.tState = 0; this.ripple = null;
+    if (this.fleet) for (const f of this.fleet) f.t = 0;
+    this.stepSprings(this.targets(), 0);
+    const dt = 1/120; const n = Math.round(t/dt);
+    for (let i=0;i<n;i++) this.advance(dt);
+    this.transLeft = 0; this.dirty = true;
+  }
+  wantFps(){
+    if (this.lost) return 0;
+    if (this.transLeft > 0) return 60;
+    if (!this.fleet) return FPS[this.state];
+    // resting: the lights dim on slow springs (e_rest takes ~5 s); stop only once they arrive
+    if (this.state === 'resting' && this.tState < RESTING_SETTLE_MAX && !this.springsSettled()) return 30;
+    // the fastest session sets the pace; a done session that has gone still, and beads, need no frames
+    let fps = 0;
+    this.sessionStates().forEach((s, i) => {
+      if (s === 'done' && this.fleet[i].t > DONE_STILL_T) return;
+      fps = Math.max(fps, FPS[s] || 0);
+    });
+    if (this.state === 'asking' && this.tState > ASK_SLOW_AFTER && !this.nearFlash()) fps = Math.min(fps, ASK_SLOW_FPS);
+    return fps;
+  }
+  springsSettled(){
+    for (const k in this.springs){ const s = this.springs[k];
+      if (Math.abs(s.t - s.x) > 1e-4 || Math.abs(s.v) > 1e-4) return false; }
+    return true;
+  }
+  // within the part of the pulse cycle where the gold reaches the tip and flashes (see pulse())
+  nearFlash(){
+    const ph = (this.tState - PULSE_T0) % PULSE_P, arrive = 0.863*PULSE_RUN;
+    return ph > arrive - 0.05 && ph < arrive + 0.15;
+  }
+  // pulse of gold that runs up the neck, and the flash when it reaches the tip
+  pulse(L){
+    // (the demo stopped the pulse after 90 s of asking; a real question can wait much longer)
+    const tA = this.state==='asking' ? this.tState : -1;
+    let S = -1, A = 0, flash = 0;
+    if (tA > PULSE_T0){
+      const ph = ((tA-PULSE_T0) % PULSE_P)/PULSE_RUN;
+      if (ph < 1){ S = L*(-0.05 + 1.1*esine(ph)); A = sstep(0,0.18,ph)*(1-sstep(0.86,1.0,ph)); }
+      const tArr = PULSE_T0 + Math.floor((tA-PULSE_T0)/PULSE_P)*PULSE_P + 0.863*PULSE_RUN;   // esine(0.863)*1.1-0.05 = 1
+      if (tA >= tArr) flash = Math.exp(-(tA - tArr)/0.045);
+    }
+    return {S, A, flash};
+  }
+  // ---------- column spine and crowns ----------
+  spine(W){
+    const p = this.state === 'asking' ? this.primary() : (this.askIdx != null ? this.askIdx : this.primary());
+    if (this.state === 'asking') this.askIdx = p;
+    const grow = clamp(this.val('grow'), 0, 1.2), bend = clamp(this.val('bend'), -0.1, 1.2);
+    if (grow < 0.004) return null;
+    const bx = this.val(`m${p}x`), bz = this.val(`m${p}z`);
+    const base = [bx, -0.12, bz], up = [0,1,0];
+    const tg = this.tGlobal;
+    // a straight stem, one smooth bend, then a straight face segment aimed exactly at the viewer
+    const td = v3.norm(v3.sub(CAM.pos, [bx*0.9, 2.85, bz + 1.1]));
+    const sw = 0.035*Math.sin(tg*0.63);
+    let hd = v3.norm([td[0], 0, td[2]]); hd = v3.norm([hd[0]*Math.cos(sw) - hd[2]*Math.sin(sw), 0, hd[0]*Math.sin(sw) + hd[2]*Math.cos(sw)]);
+    const th = (Math.acos(clamp(td[1],-1,1)) + 0.025*Math.sin(tg*0.9)) * bend;
+    const V = STEM_V, A = STEM_A, Lf = STEM_V + STEM_A + STEM_F;
+    const top = v3.add(base, [0,V,0]);
+    const rho = Math.abs(th) > 1e-4 ? A/th : 0;
+    const arcEnd = rho ? v3.add(top, v3.add(v3.mul(up, rho*Math.sin(th)), v3.mul(hd, rho*(1-Math.cos(th))))) : v3.add(top, [0,A,0]);
+    const Tend = v3.add(v3.mul(up, Math.cos(th)), v3.mul(hd, Math.sin(th)));
+    const at = s => {
+      if (s <= V) return {p: v3.add(base, [0,s,0]), T: up};
+      if (s <= V + A){
+        if (!rho) return {p: v3.add(base, [0,s,0]), T: up};
+        const a = (s - V)/rho;
+        return {p: v3.add(top, v3.add(v3.mul(up, rho*Math.sin(a)), v3.mul(hd, rho*(1-Math.cos(a))))), T: v3.add(v3.mul(up, Math.cos(a)), v3.mul(hd, Math.sin(a)))};
+      }
+      return {p: v3.add(arcEnd, v3.mul(Tend, s - V - A)), T: Tend};
+    };
+    const L = Lf*Math.min(grow,1);
+    const out=[], S2=[];
+    for (let j=0;j<16;j++){ const s = L*j/15; out.push(at(s).p); S2.push(s); }
+    const end = at(L);
+    const R0 = 0.20*(0.55+0.45*clamp(grow,0,1));
+    const P = this.pulse(L);
+    const bn = v3.norm(v3.cross(up, hd));          // the bend is planar, so one frame normal serves every crown
+    const growH = sstep(0.15, 0.9, grow);
+    const rings = []; let hmax = 0;
+    RINGS.forEach((rg, k) => {
+      const t = rg.s/Lf, s = t*L, f = at(s);
+      const R = colR(t, R0);
+      const Rb = rg.rb*Math.max(growH, 0.35);
+      const pxw = v3.len(v3.sub(f.p, CAM.pos))*2*CAM.tanHalf/W;
+      const pre = sstep(1.2, 2.8, Rb/pxw);                         // footprint prefilter: never a sub-pixel cone
+      const bristle = 1 + 0.35*P.A*Math.exp(-(((s - P.S)/0.18)**2));
+      const face = sstep(0.4, 1.0, bend);                          // face crowns open as the head turns to you
+      const H = rg.h*growH*pre*bristle*(rg.face ? (0.45 + 0.55*face) : 1);
+      const sec = Math.PI*2/rg.m;
+      rings.push({c:f.p, T:f.T, N:bn, R, H, Rb, M:rg.m, rot: k*0.5*sec + 0.05*tg*(rg.face ? -1 : 1), tilt: rg.tilt*(rg.face ? face : 1)});
+      hmax = Math.max(hmax, H);
+    });
+    return {pts:out, s:S2, L, head:end.p, T:end.T, grow, bend, R0, rings, hmax, pulse:P};
+  }
+  // ---------- where things are on screen (embed: beacon.info) ----------
+  // Boxes in CSS px of the page. The solid object only: the vessel, the fluid in it and the
+  // column, not the bloom around them.
+  info(){
+    const F = this.frameData();
+    const rect = this.canvas.getBoundingClientRect();
+    const toCss = pts => {
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (const p of pts){ const q = project(p); x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+      x0 = rect.left + x0*rect.width; x1 = rect.left + x1*rect.width;
+      y0 = rect.top + y0*rect.height; y1 = rect.top + y1*rect.height;
+      const r = v => Math.round(v*10)/10;
+      return {x: r(x0), y: r(y0), w: r(x1 - x0), h: r(y1 - y0)};
+    };
+    const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+      return {x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y}; };
+    // the vessel between x = lo and x = hi, from its foot up to the fluid's highest point there
+    const vesselPart = (lo, hi, top) => {
+      const pts = [];
+      for (let j = 0; j <= 12; j++){
+        const x = lo + (hi - lo)*j/12, ax = Math.abs(x) - (VESSEL.hx - VESSEL.r);
+        const zh = ax <= 0 ? VESSEL.hz : VESSEL.hz - VESSEL.r + Math.sqrt(Math.max(0, VESSEL.r*VESSEL.r - ax*ax));
+        for (const z of [-zh, zh]) for (const y of [-VESSEL.h, Math.max(0, top)]) pts.push([x, y, z]);
+      }
+      return toCss(pts);
+    };
+    // the column: each spine point padded by the neck and crown reach (a box round the whole
+    // spine would be too loose, because the head bends toward the viewer)
+    let column = null;
+    if (F.sp){
+      const pad = F.sp.R0*1.2 + F.sp.hmax;
+      const pts = [];
+      for (const p of F.sp.pts.concat([F.sp.head])){
+        for (const [dx, dy, dz] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]])
+          pts.push([p[0] + dx*pad, Math.max(p[1] + dy*pad, -0.06), p[2] + dz*pad]);
+      }
+      column = toCss(pts);
+    }
+    let object = vesselPart(-VESSEL.hx, VESSEL.hx, F.top);
+    if (column) object = union(object, column);
+    // one rect per session: its slice of the vessel (cut halfway to its neighbours), plus the column if it is asking
+    const N = this.sessions, base = SPACING[N] || [], ss = this.sessionStates();
+    const hits = [];
+    for (let i = 0; i < N; i++){
+      const lo = i === 0 ? -VESSEL.hx : (base[i-1] + base[i])/2;
+      const hi = i === N - 1 ? VESSEL.hx : (base[i] + base[i+1])/2;
+      const rest = this.val('e_rest');
+      const w = [0,1,2,3].map(k => Math.max(0, this.val(`m${i}w${k}`)));
+      let top = rest + 0.11*Math.max(0, this.val(`m${i}mound`)) + 0.02 + Math.max(...w)*(1 + 0.6*clamp(this.val(`m${i}chaos`), 0, 1));
+      if (N === 1) top = F.top;
+      let box = vesselPart(lo, hi, top);
+      if (column && (N === 1 || ss[i] === 'asking')) box = union(box, column);
+      hits.push(Object.assign({key: this.fleet ? this.fleet[i].key : String(i)}, box));
+    }
+    const out = {state: this.state, fps: this.wantFps(), size: {w: innerWidth, h: innerHeight}, object, hits};
+    if (this.lost) out.lost = true;
+    return out;
+  }
+  // ---------- render ----------
+  frameData(){
+    const Ma = new Float32Array(4*MAX_MAG), Mb = new Float32Array(4*MAX_MAG), Mc = new Float32Array(4*MAX_MAG);
+    const rest = this.val('e_rest');
+    let top = rest;
+    for (let i=0;i<MAX_MAG;i++){
+      const g = k=>this.val(`m${i}${k}`);
+      Ma.set([g('x'), g('z'), Math.max(0,g('mound')), this.rot[i]], i*4);
+      const w = [0,1,2,3].map(k=>Math.max(0, g('w'+k)));
+      Mb.set(w, i*4);
+      Mc.set([Math.max(0.12,g('sig')), clamp(g('chaos'),0,1), Math.max(0.12, g('rr')), clamp(g('wave'),0,1)], i*4);
+      const hmax = Math.max(...w)*(1+0.6*clamp(g('chaos'),0,1));
+      top = Math.max(top, rest + 0.11*Math.max(0,g('mound')) + 0.02 + hmax);
+    }
+    let rip = [0,0,0,0];
+    if (this.ripple){ const age = this.tGlobal - this.ripple.t0;
+      rip = [this.ripple.x, this.ripple.z, 0.05 + age*1.05, 0.022*Math.exp(-age*0.9)*sstep(0,0.12,age)]; top += rip[3]; }
+    const spire = clamp(this.val('spire'), 0, 1.3);
+    const pp = this.primary();
+    const spireU = [this.val(`m${pp}x`), this.val(`m${pp}z`), 0.95*spire, 0.24*(0.45+0.55*clamp(spire,0,1))];
+    top = Math.max(top, rest + 0.2 + spireU[2]);
+    const sp = this.spine(this.canvas.width || 420);
+    const tw = this.tGlobal*3.1; const twi = Math.floor(tw); const twf = sstep(0.0, 0.22, tw - twi);
+    return {Ma, Mb, Mc, top: top + 0.03, rip, sp, tw:[twi % 97, twf], spire: spireU,
+      spireGlint: 2.6*sstep(0.55, 1.0, spire),
+      env0:[this.val('e_top'), this.val('e_strips'), this.val('e_back'), this.val('e_rim')],
+      env1:[this.val('e_key'), clamp(this.val('amber'),0,1.2), this.val('amberAz'), clamp(this.val('e_ox'),0,1.2)],
+      env2:[this.val('e_tr'), this.val('e_tg'), this.val('e_tb'), this.val('softX')],
+      env3:[Math.max(0,this.val('e_kr')), Math.max(0,this.val('e_kg')), Math.max(0,this.val('e_kb')), rest],
+      shd: this.val('e_shd'), exp: this.val('e_exp'),
+      pathF: clamp(this.val('pathF'),0,1), spill: clamp(this.val('spill'),0,1) };
+  }
+  render(){
+    const F = this.frameData();
+    this.lastFrame = F;
+    if (this.gl) this.renderGL(F); else if (this.ctx) this.render2D(F);   // lost: draw nothing until restored
+    this.dirty = false;
+    if (this.opts.onFrame) this.opts.onFrame(F);
+  }
+  pass(prog, target, w, h){
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(prog.p);
+  }
+  renderGL(F){
+    const gl = this.gl, W = this.canvas.width;
+    if (!this.T || this.T.S.w !== W) this.allocTargets(W);
+    const {scene, down, blur, comp} = this.P, U = scene.U, T = this.T;
+    // ---- scene ----
+    this.pass(scene, T.S, W, W);
+    gl.uniform2f(U.uRes, W, W); gl.uniform1f(U.uTime, this.tGlobal);
+    gl.uniform4fv(U.uMa, F.Ma); gl.uniform4fv(U.uMb, F.Mb); gl.uniform4fv(U.uMc, F.Mc);
+    gl.uniform4fv(U.uEnv0, F.env0); gl.uniform4fv(U.uEnv1, F.env1); gl.uniform4fv(U.uEnv2, F.env2); gl.uniform4fv(U.uEnv3, F.env3);
+    gl.uniform4fv(U.uRip, F.rip); gl.uniform2fv(U.uTw, F.tw); gl.uniform4fv(U.uSpire, F.spire);
+    gl.uniform1f(U.uExposure, F.exp); gl.uniform1f(U.uShadow, F.shd);
+    gl.uniform1f(U.uPxW, v3.len(CAM.pos)*CAM.tanHalf*2/W);
+    gl.uniform1f(U.uSpireGlint, F.spireGlint);
+    const sp = F.sp; const amber = clamp(this.val('amber'),0,1);
+    if (sp){
+      const P = new Float32Array(48), S = new Float32Array(16);
+      const mn=[1e9,1e9,1e9], mx=[-1e9,-1e9,-1e9];
+      sp.pts.forEach((p,i)=>{ P.set(p,i*3); S[i]=sp.s[i]; for(let k=0;k<3;k++){mn[k]=Math.min(mn[k],p[k]);mx[k]=Math.max(mx[k],p[k]);} });
+      const pad = sp.R0*1.5 + sp.hmax + 0.1;
+      for (let k=0;k<3;k++){ mn[k]-=pad; mx[k]+=pad; }
+      mn[1] = Math.max(mn[1], -0.2);
+      const RC = new Float32Array(24), RT = new Float32Array(24), RN = new Float32Array(24), RP = new Float32Array(32), RQ = new Float32Array(32);
+      sp.rings.forEach((r,k)=>{ RC.set(r.c,k*3); RT.set(r.T,k*3); RN.set(r.N,k*3); RP.set([r.R, r.H, r.Rb, r.M],k*4); RQ.set([r.rot, r.tilt, 0, 0],k*4); });
+      gl.uniform1f(U.uColOn, 1);
+      gl.uniform3fv(U.uP, P); gl.uniform1fv(U.uS, S);
+      gl.uniform3fv(U.uRC, RC); gl.uniform3fv(U.uRT, RT); gl.uniform3fv(U.uRN, RN); gl.uniform4fv(U.uRP, RP); gl.uniform4fv(U.uRQ, RQ);
+      gl.uniform4f(U.uCol, sp.L, sp.R0, 0, sp.pulse.S);
+      gl.uniform4f(U.uCol2, sp.pulse.A, 0.07, amber, sp.pulse.flash);
+      gl.uniform3fv(U.uCMin, mn); gl.uniform3fv(U.uCMax, mx);
+      gl.uniform3fv(U.uTip, sp.head);
+      const zLip = 0.83;
+      gl.uniform4f(U.uPath, sp.pts[0][0], sp.pts[0][2], sp.pts[0][2] + 0.1 + (zLip + 0.12 - sp.pts[0][2] - 0.1)*F.pathF, F.spill);
+      gl.uniform1f(U.uEmber, amber*2.6*sstep(0.5, 1.0, sp.grow) + 8.0*sp.pulse.flash);
+      F.flash = sp.pulse.flash;
+    } else { gl.uniform1f(U.uColOn, 0); gl.uniform1f(U.uEmber, 0); }
+    gl.uniform1f(U.uFluidTop, F.top);
+    gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // ---- bloom: threshold at 1.2 before tonemapping, three blurred mips ----
+    const dec = 1/this.enc;
+    const bindTex = (unit, t) => { gl.activeTexture(gl.TEXTURE0+unit); gl.bindTexture(gl.TEXTURE_2D, t.tex); };
+    const downTo = (src, dst, thr, d) => { this.pass(down, dst, dst.w, dst.h); bindTex(0, src);
+      gl.uniform1i(down.U.uTex, 0); gl.uniform2f(down.U.uOut, dst.w, dst.h); gl.uniform2f(down.U.uTexel, 0.5/src.w, 0.5/src.h);
+      gl.uniform1f(down.U.uThr, thr); gl.uniform1f(down.U.uDec, d); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+    const blurIt = (a, b) => {
+      this.pass(blur, b, b.w, b.h); bindTex(0, a); gl.uniform1i(blur.U.uTex, 0); gl.uniform2f(blur.U.uOut, b.w, b.h); gl.uniform2f(blur.U.uDir, 1/a.w, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      this.pass(blur, a, a.w, a.h); bindTex(0, b); gl.uniform1i(blur.U.uTex, 0); gl.uniform2f(blur.U.uOut, a.w, a.h); gl.uniform2f(blur.U.uDir, 0, 1/b.h); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+    downTo(T.S, T.A1, 1.2, dec); blurIt(T.A1, T.B1);
+    downTo(T.A1, T.A2, 0, 1); blurIt(T.A2, T.B2);
+    downTo(T.A2, T.A3, 0, 1); blurIt(T.A3, T.B3);
+    // ---- composite ----
+    this.pass(comp, null, W, W);
+    gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+    bindTex(0, T.S); bindTex(1, T.A1); bindTex(2, T.A2); bindTex(3, T.A3);
+    gl.uniform1i(comp.U.uScene, 0); gl.uniform1i(comp.U.uB1, 1); gl.uniform1i(comp.U.uB2, 2); gl.uniform1i(comp.U.uB3, 3);
+    gl.uniform2f(comp.U.uOut, W, W); gl.uniform1f(comp.U.uDec, dec);
+    gl.uniform1f(comp.U.uBloom, Q.has('bloom') ? parseFloat(Q.get('bloom')) : 1.0);
+    gl.uniform1f(comp.U.uWarm, amber);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  // ---------- canvas 2D approximation (no WebGL2) ----------
+  render2D(F){
+    const c = this.ctx, W = this.canvas.width; c.setTransform(1,0,0,1,0,0); c.clearRect(0,0,W,W);
+    const P = p => { const q = project(p); return [q[0]*W, q[1]*W]; };
+    const ring = (y, b, r, n=64) => { const out=[]; for (let i=0;i<n;i++){ const a=i/n*Math.PI*2; const dx=Math.cos(a), dz=Math.sin(a);
+        const ex = b[0]-r, ez = b[1]-r; const cx = Math.sign(dx)*ex, cz = Math.sign(dz)*ez;
+        out.push(P([cx + dx*r, y, cz + dz*r])); } return out; };
+    const path = pts => { c.beginPath(); pts.forEach((p,i)=> i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1])); c.closePath(); };
+    const amber = F.env1[1], lit = F.env0[0]*0.5 + F.env0[1]*0.5;
+    const topO = ring(0, [1.62,0.92], 0.86), botO = ring(-0.22, [1.62,0.92], 0.86);
+    let g = c.createLinearGradient(0, P([0,0,1])[1], 0, P([0,-0.22,1])[1]);
+    g.addColorStop(0,'#2a2b2f'); g.addColorStop(0.2,'#121315'); g.addColorStop(1,'#070708');
+    path(botO.concat(topO.slice().reverse())); c.fillStyle = g; c.fill();
+    path(botO); c.fill(); path(topO); c.fillStyle = '#141518'; c.fill();
+    c.strokeStyle = `rgba(220,225,235,${0.10+0.2*lit})`; c.lineWidth = W/420; path(topO); c.stroke();
+    const pool = ring(F.env3[3], [1.53,0.83], 0.77);
+    path(pool); g = c.createLinearGradient(0, P([0,0,-0.8])[1], 0, P([0,0,0.8])[1]);
+    g.addColorStop(0,'#08080a'); g.addColorStop(0.45, amber>0.1 ? `rgba(${120*amber|0},${55*amber|0},${18*amber|0},1)` : '#1a1c22'); g.addColorStop(0.5,'#050506'); g.addColorStop(1,'#020202');
+    c.fillStyle = g; c.fill();
+    if (F.env1[3] > 0.1){ c.fillStyle = `rgba(90,8,6,${0.35*F.env1[3]})`; c.fill(); }
+    const spikes = [];
+    for (let i=0;i<MAX_MAG;i++){
+      const x=F.Ma[i*4], z=F.Ma[i*4+1], rot=F.Ma[i*4+3], R1=F.Mc[i*4+2];
+      for (let k=0;k<4;k++){ const H=F.Mb[i*4+k]; if (H<0.01) continue; const n = k?6*k:1;
+        for (let j=0;j<n;j++){ const a = j/n*Math.PI*2 + rot + (k%2?0:Math.PI/n); spikes.push([x + k*R1*Math.cos(a), z + k*R1*Math.sin(a), H]); } }
+    }
+    if (F.spire[2] > 0.01) spikes.push([F.spire[0], F.spire[1], F.spire[2]]);
+    spikes.sort((a,b)=>a[1]-b[1]);
+    for (const [x,z,h] of spikes){ const b = P([x,-0.05,z]), t = P([x,-0.05+h,z]), rb = 0.08*W/4.85;
+      c.beginPath(); c.moveTo(b[0]-rb,b[1]); c.quadraticCurveTo(b[0]-rb*0.25,b[1]-(b[1]-t[1])*0.2,t[0],t[1]); c.quadraticCurveTo(b[0]+rb*0.25,b[1]-(b[1]-t[1])*0.2,b[0]+rb,b[1]); c.closePath();
+      c.fillStyle = '#050506'; c.fill();
+      c.strokeStyle = amber>0.1 ? `rgba(255,170,90,${0.5*amber})` : `rgba(230,236,245,${0.35*lit})`; c.lineWidth = W/700;
+      c.beginPath(); c.moveTo(t[0],t[1]); c.lineTo(b[0]-rb*0.35,b[1]); c.stroke(); }
+    const sp = F.sp;
+    if (sp){
+      const pts = sp.pts.map(P); const left=[], right=[];
+      for (let i=0;i<16;i++){ const t=i/15; const R = colR(t, sp.R0)*(W/4.85);
+        const a = pts[Math.max(0,i-1)], b = pts[Math.min(15,i+1)]; let dx=b[0]-a[0], dy=b[1]-a[1]; const l=Math.hypot(dx,dy)||1; dx/=l; dy/=l;
+        left.push([pts[i][0]-dy*R, pts[i][1]+dx*R]); right.push([pts[i][0]+dy*R, pts[i][1]-dx*R]); }
+      path(left.concat(right.reverse())); c.fillStyle = '#040405'; c.fill();
+      c.strokeStyle = `rgba(255,160,70,${0.2+0.7*amber})`; c.lineWidth = W/260; c.stroke();
+      const h = P(sp.head); const rg = c.createRadialGradient(h[0],h[1],0,h[0],h[1],W*0.08);
+      rg.addColorStop(0,`rgba(255,190,110,${0.8*amber})`); rg.addColorStop(1,'rgba(255,140,50,0)'); c.fillStyle = rg; c.fillRect(0,0,W,W);
+    }
+  }
+}
+
+// ---------- page ----------
+const state0 = STATES.includes(Q.get('state')) ? Q.get('state') : 'working';
+const sess0 = [1,3,5].includes(+Q.get('sessions')) ? +Q.get('sessions') : 1;
+const bg0 = ['dark','light','busy'].includes(Q.get('bg')) ? Q.get('bg') : 'dark';
+const isStatic = Q.get('static') === '1', isGrid = Q.get('grid') === '1', isDemo = Q.get('demo') === '1', isBig = Q.get('big') === '1';
+const isEmbed = Q.get('embed') === '1';
+const STATIC_T = {working:3.4, asking:5.62, idle:2.2, done:1.6, confused:2.05, resting:4};
+const views = [];
+const desk = document.getElementById('desk');
+
+function setBg(bg){
+  desk.dataset.bg = bg;
+  document.querySelectorAll('.bgset').forEach(el => el.style.display = el.dataset.for === bg ? '' : 'none');
+  document.getElementById('mbApp').textContent = bg==='light' ? 'Pages' : bg==='busy' ? 'Finder' : 'Terminal';
+}
+
+// ---------- embed: the Beacon app drives the page through window.beacon ----------
+function startEmbed(){
+  // the mock desktop, the control panel and the grid leave the page entirely
+  for (const id of ['desk', 'hud', 'grid']){ const el = document.getElementById(id); if (el) el.remove(); }
+  const host = document.createElement('div'); host.className = 'beacon embedHost';
+  document.body.appendChild(host);
+  // until the app sends its first fleet: no sessions, resting
+  const v = new Ferro(host, {fleet: [], state: 'resting', embed: true, ff: 3.0});
+  views.push(v);
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  v.onRestored = () => { if (!paused) wake(); };
+
+  // The loop runs only while something moves. 60 fps phases use every display frame; slower
+  // states sleep in a timer between frames; a still scene schedules nothing at all.
+  let rafId = 0, timerId = 0, paused = false, lastT = 0, snapped = false, lastRenderWall = 0;
+  const targetFps = () => reduceMotion ? Math.min(v.wantFps(), 12) : v.wantFps();
+  function frame(now){
+    rafId = 0;
+    if (paused) return;
+    // Is a frame due? Compare rAF timestamps with each other only (they can trail performance.now()
+    // by a frame). The timer below wakes us a little early, so wait here for the right display frame.
+    let fps = targetFps();
+    if (!v.dirty && fps > 0 && fps < 60 && now - v.lastRender < 1000/fps - 2){ rafId = requestAnimationFrame(frame); return; }
+    const dt = lastT ? Math.min(0.25, (now - lastT)/1000) : 0;
+    lastT = now;
+    v.advance(dt);
+    fps = targetFps();
+    // adaptive resolution, as in the demo: if a 60 fps phase keeps missing frames, render fewer pixels (never below 60%)
+    if (fps >= 60 && v.lastRender > 0){ const gap = now - v.lastRender; v.slow = (v.slow||0)*0.95 + (gap > 24 ? 1 : 0)*0.05;
+      if (v.slow > 0.5 && (v.qScale||1) > 0.62){ v.qScale = (v.qScale||1)*0.85; v.slow = 0; v.resize(); } }
+    v.render(); v.lastRender = now; lastRenderWall = performance.now();
+    schedule();
+  }
+  function schedule(){
+    if (paused || rafId || timerId) return;
+    const fps = targetFps();
+    if (v.dirty || fps >= 60){ rafId = requestAnimationFrame(frame); return; }
+    if (fps <= 0){ lastT = 0; return; }              // still: stop until setFleet, a resize or a resume wakes it
+    // sleep until about one display frame before the next frame is due
+    const wait = Math.max(0, 1000/fps - (performance.now() - lastRenderWall) - 18);
+    timerId = setTimeout(() => { timerId = 0; rafId = requestAnimationFrame(frame); }, wait);
+  }
+  function wake(){
+    v.dirty = true;
+    if (timerId){ clearTimeout(timerId); timerId = 0; }
+    schedule();
+  }
+  addEventListener('resize', () => { v.resize(); wake(); });
+  // The adaptive resolution above only ever steps down. On a desktop that runs all day, one busy
+  // spell must not leave the object soft for good: each new fleet and each resume starts sharp again.
+  function fullResolution(){
+    if ((v.qScale || 1) < 1){ v.qScale = 1; v.slow = 0; v.resize(); }
+  }
+
+  window.beacon = {
+    ready: true,
+    // list: [{key, state, folder}] in display order; [] = resting
+    setFleet(list){
+      v.setFleet(Array.isArray(list) ? list : [], !snapped);
+      snapped = true;
+      fullResolution();
+      wake();
+    },
+    // Ferro's head always turns to the viewer, so the aim is kept but not used
+    aim: [-0.7, -0.7],
+    setAim(dx, dy){ this.aim = [+dx || 0, +dy || 0]; },
+    setPaused(flag){
+      paused = !!flag;
+      if (paused){
+        if (rafId) cancelAnimationFrame(rafId);
+        if (timerId) clearTimeout(timerId);
+        rafId = 0; timerId = 0;
+      } else {
+        lastT = 0;   // no catch-up jump after a long pause
+        fullResolution();
+        wake();
+      }
+    },
+    info(){ const r = v.info(); if (paused) r.fps = 0; return r; },
+  };
+  schedule();
+}
+
+if (isEmbed){
+  startEmbed();
+} else if (isGrid){
+  document.body.classList.add('mode-grid');
+  const cells = document.querySelector('#grid .cells');
+  for (const s of STATES){
+    const cell = document.createElement('div'); cell.className = 'cell';
+    cell.innerHTML = `<div class="cap">${LABEL[s]}<span>${BLURB[s]}</span></div>`;
+    const host = document.createElement('div'); host.className = 'beacon';
+    cell.appendChild(host); cells.appendChild(cell);
+    const v = new Ferro(host, {state:s, sessions:1, ff: STATIC_T[s], t0: 2});
+    v.layout = () => { const r = cell.getBoundingClientRect(); const sc = Math.min(r.width/420, r.height/420)*0.98;
+      host.style.transform = `translateX(-50%) scale(${sc})`; host.style.transformOrigin = '50% 100%'; v.setScale(sc); };
+    v.layout(); v.render(); views.push(v);
+  }
+} else {
+  setBg(bg0);
+  const host = document.getElementById('mainBeacon');
+  const v = new Ferro(host, {state:state0, sessions:sess0, ff: isStatic ? (Q.has('t') ? parseFloat(Q.get('t')) : STATIC_T[state0]) : 3.0});
+  views.push(v);
+  if (isDemo){
+    document.body.classList.add('mode-demo','bare');
+    v.layout = () => { const W = innerWidth, H = innerHeight;
+      const sc = isBig ? Math.min(W/420, H/420) : Math.min(W/420, H/420)*0.94;
+      host.style.transform = `translateX(-50%) scale(${sc})`; v.setScale(sc); };
+  } else if (isStatic && isBig){
+    document.body.classList.add('mode-demo','bare');
+    v.layout = () => { const sc = Math.min(innerWidth/420, innerHeight/420); host.style.transform = `translateX(-50%) scale(${sc})`; v.setScale(sc); };
+  } else v.layout = () => {};
+  v.layout();
+  if (isStatic) document.body.classList.add('bare');
+  v.render();
+
+  // controls
+  const mk = (id, items, cur, fn, cls) => { const el = document.getElementById(id); el.innerHTML = '';
+    items.forEach(([val,lab]) => { const b = document.createElement('button'); b.textContent = lab; b.dataset.v = val;
+      if (cls && cls(val)) b.className = cls(val);
+      b.setAttribute('aria-pressed', String(val==cur)); b.onclick = () => { el.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed', String(x===b))); fn(val); }; el.appendChild(b); }); };
+  mk('segState', STATES.map(s=>[s, LABEL[s]]), state0, s => v.setState(s), s => s==='asking' ? 'ask' : '');
+  mk('segSess', [[1,'1'],[3,'3'],[5,'5']], sess0, n => { v.setState(v.state, +n); });
+  mk('segBg', [['dark','Dark'],['light','Light document'],['busy','Busy wallpaper']], bg0, setBg);
+
+  if (isDemo){
+    const SEQ = [['working',5],['asking',7],['done',5],['idle',4],['confused',4],['resting',3]];
+    const TOTAL = SEQ.reduce((a,b)=>a+b[1],0);
+    const at = t => { t %= TOTAL; for (const [st,d] of SEQ){ if (t < d) return st; t -= d; } return SEQ[0][0]; };
+    v.demoT = 0; v.setState('working'); v.fastForward(1.0);
+    v.demoStep = dt => { v.demoT += dt; const st = at(v.demoT); if (st !== v.state) v.setState(st); };
+    if (Q.has('demoT')){ const T = parseFloat(Q.get('demoT')); const d = 1/60; for (let t=0;t<T;t+=d){ v.demoStep(d); v.advance(d); } v.render(); }
+  }
+}
+if (!isEmbed) addEventListener('resize', () => views.forEach(v => { v.layout && v.layout(); v.dirty = true; }));
+
+// ---------- loop ----------
+let last = performance.now();
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function tick(now){
+  const dt = Math.min(0.05, (now - last)/1000); last = now;
+  if (isStatic){ for (const v of views) if (v.dirty){ v.render(); } }
+  else {
+    for (const v of views){
+      if (v.demoStep) v.demoStep(dt);
+      v.advance(dt);
+      const fps = isGrid ? Math.min(v.wantFps(), 24) : (reduce ? Math.min(v.wantFps(), 12) : v.wantFps());
+      const due = fps > 0 && (now - v.lastRender) >= 1000/fps - 2;
+      if (due || v.dirty){
+        // adaptive resolution: if a 60 fps phase keeps missing frames, render fewer pixels (never below 60%)
+        if (fps >= 60 && v.lastRender > 0){ const gap = now - v.lastRender; v.slow = (v.slow||0)*0.95 + (gap > 24 ? 1 : 0)*0.05;
+          if (v.slow > 0.5 && (v.qScale||1) > 0.62){ v.qScale = (v.qScale||1)*0.85; v.slow = 0; v.resize(); } }
+        v.render(); v.lastRender = now; }
+    }
+  }
+  requestAnimationFrame(tick);
+}
+if (!isEmbed) requestAnimationFrame(tick);   // embed mode runs its own loop (startEmbed)
+window.__ferro = views;
+if (Q.has('perf')){ // render N frames synchronously and report the mean GPU frame time
+  const v = views[0]; const gl = v.gl; const out = document.createElement('pre'); out.id='perf'; out.style.cssText='position:fixed;left:8px;top:30px;z-index:99;color:#0f0;font:14px monospace;background:#000c'; document.body.appendChild(out);
+  const run = () => { const px = new Uint8Array(4); const n = 60; v.render(); gl && gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);
+    const t0 = performance.now(); for (let i=0;i<n;i++){ v.advance(1/60); v.render(); gl && gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px); }
+    out.textContent = 'PERF ' + v.state + ' canvas=' + v.canvas.width + ' ms/frame=' + ((performance.now()-t0)/n).toFixed(2) + ' gl=' + !!gl + ' hdr=' + v.hdr; };
+  run();
+}
+if (Q.has('debug')){ const d = document.createElement('pre'); d.id='dbg'; d.style.cssText='position:fixed;left:0;top:0;z-index:99;color:#0f0;font:12px monospace;background:#000a;white-space:pre-wrap;max-width:100%';
+  const v = views[0]; window.__dbg.push('gl='+!!v.gl+' hdr='+v.hdr+' w='+v.canvas.width+' top='+(v.lastFrame&&v.lastFrame.top)+' sp='+!!(v.lastFrame&&v.lastFrame.sp));
+  d.textContent = window.__dbg.join('\n'); document.body.appendChild(d); }
+})();
+</script>
+</body>
+</html>

@@ -71,6 +71,34 @@ size, click mask, screen position, drawing and hit areas, so the state logic
 (`Lens`) never changes for a new look. The Doorway lives in
 `scene_doorway.py`.
 
+### Web scenes — Ferro and Heliostat
+
+Two more looks in the same Scene menu are drawn by WebGL2 pages instead of
+QPainter. **Ferro** is a pool of black ferrofluid in a basalt vessel sitting
+on the bottom edge of the screen; when Claude needs you it climbs into a
+spire that turns to face you and flashes gold. **Heliostat** is a round
+instrument of hexagonal mirrors in the bottom-right corner; when Claude
+needs you every mirror tips dark, then they turn back from the rim inward
+until the centre one aims the sun at you. One magnet (Ferro) or one slice
+of the disc (Heliostat) per session. Clicks, hover labels, the bell, Size
+and dragging work as in the other scenes.
+
+The pages live in `web/ferro/` and `web/heliostat/` and run in a transparent
+Qt WebEngine view inside the Beacon window (`scene_web.py`), so they need
+PySide6 with Qt WebEngine (the normal `pip install PySide6` includes it).
+They cost more than the lens: about 300 MB more memory (about 420 MB in all
+against the lens's 125 MB; some 150 MB of it stays loaded until Beacon
+restarts, even after you go back to the lens), 6–13 % of one core when
+idle, and roughly 15–25 % while working or during a question's
+entrance, where the lens uses about 1 % at rest (measured on an M4 Pro
+MacBook at Size large; details in [docs/WEB_SCENES.md](docs/WEB_SCENES.md)).
+A question left open slows to about 30 fps after its entrance. Choosing
+Lens or Doorway again drops the page. If Qt WebEngine or WebGL2 is missing,
+or a page fails to load, Beacon prints one line and goes back to the lens.
+Design rule 5 below (all light clipped to the object) is the lens's and the
+Doorway's; the web scenes keep their glow, which is why they are allowed to
+spill outside the object.
+
 ## Design
 
 1. **The metaphor is the function.** A lighthouse exists to signal
@@ -149,12 +177,18 @@ pkill -f beacon.py
 beacon.py   everything: state detection, sound synth, palettes, the lens
             animation, renderer, widget. Stdlib + PySide6 (+ pyobjc on macOS
             to float above all).
+scene_web.py  hosts the web scenes (Ferro, Heliostat) in a Qt WebEngine view
+web/        the scene pages: ferro/, heliostat/, and _stub/ (a plain stand-in
+            page for tests and tools/web_harness.py)
 docs/       STATE_RULES.md — what triggers each state, and every timeout
+            WEB_SCENES.md — the page contract and how the host works
 hooks/      beacon_hook.py (the Claude Code hook, stdlib only) + install.py
 run.sh      launcher
 tools/      render_shots.py — regenerates the README images offscreen
             (--compare DIR also writes the design-review frames)
             bench_render.py — measures the cost of a frame (about 1 ms)
+            web_harness.py — runs one scene alone on the built-in display
+            for a few seconds with made-up sessions, saves frames, exits
 tests/      headless tests: detection, markers, clicks, the asking entrance,
             sound, glow safety, hook, installer (pytest)
 assets/     the rendered state images

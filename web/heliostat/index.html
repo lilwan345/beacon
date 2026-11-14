@@ -1,0 +1,1273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Heliostat</title>
+<link rel="icon" href="data:,">
+<script>
+// ?embed=1: the Beacon app hosts this page in a transparent desktop window. Flag it before the first paint
+// so not one frame of the mock desktop or its black background ever shows.
+if (/[?&]embed=1(&|$)/.test(location.search)) document.documentElement.classList.add('embed');
+</script>
+<style>
+:root{
+  --ink:#e9e6df; --ink-dim:#8d8a84; --bar:#060607; --rule:rgba(255,255,255,.08);
+  --amber:#f3a54a;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:var(--ink);overflow:hidden;
+  font:13px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+button:focus-visible{outline:2px solid var(--amber);outline-offset:2px;border-radius:6px}
+
+/* ---------- control bar ---------- */
+#bar{position:fixed;left:0;right:0;top:0;height:52px;display:flex;align-items:center;gap:22px;padding:0 20px;
+  background:var(--bar);border-bottom:1px solid var(--rule);z-index:50}
+#bar .name{font-weight:600;letter-spacing:.01em;margin-right:6px}
+#bar .name small{font-weight:400;color:var(--ink-dim);margin-left:8px}
+.seg{display:flex;gap:2px;padding:3px;border-radius:9px;background:rgba(255,255,255,.05)}
+.seg button{padding:5px 11px;border-radius:7px;color:var(--ink-dim);transition:color .2s,background .2s}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{background:rgba(255,255,255,.11);color:var(--ink)}
+.seg button.ask[aria-pressed=true]{color:#ffcf96}
+.seglabel{color:var(--ink-dim);margin-right:-12px}
+
+/* ---------- mock desktop ---------- */
+#desk{position:fixed;left:0;right:0;top:52px;bottom:0;overflow:hidden}
+body.static #desk,body.bare #desk{top:0}
+body.static #bar,body.bare #bar{display:none}
+.wall{position:absolute;inset:0}
+.menubar{position:absolute;left:0;right:0;top:0;height:25px;display:flex;align-items:center;gap:18px;padding:0 14px;
+  font-size:13px;z-index:3}
+.menubar b{font-weight:700}
+.menubar .r{margin-left:auto;display:flex;gap:16px}
+.win{position:absolute;border-radius:11px;overflow:hidden;z-index:2}
+.win .tl{height:30px;display:flex;align-items:center;gap:8px;padding:0 12px}
+.win .tl i{width:12px;height:12px;border-radius:50%;display:block}
+.win .tl i:nth-child(1){background:#ff5f57}.win .tl i:nth-child(2){background:#febc2e}.win .tl i:nth-child(3){background:#28c840}
+.win .tl span{margin-left:10px;font-size:12px;opacity:.6}
+
+/* dark */
+#desk[data-bg=dark] .wall{background:radial-gradient(120% 90% at 20% 0%,#1d222b 0%,#0e1014 55%,#08090b 100%)}
+#desk[data-bg=dark] .menubar{background:rgba(20,22,26,.72);color:#e7e7e7;backdrop-filter:blur(20px)}
+.term{left:4%;top:60px;width:58%;height:66%;background:#1c1d20;box-shadow:0 30px 80px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.07)}
+.term .tl{background:#2a2b2e;color:#ccc}
+.term pre{padding:16px 18px;font:12.5px/1.65 ui-monospace,Menlo,monospace;color:#cfcfcf;white-space:pre-wrap}
+.term .g{color:#7d7d7d}.term .ok{color:#7fc78a}.term .p{color:#8ab4ff}
+/* light */
+#desk[data-bg=light] .wall{background:linear-gradient(160deg,#e9ecf1,#cfd5de)}
+#desk[data-bg=light] .menubar{background:rgba(246,246,248,.8);color:#1d1d1f;backdrop-filter:blur(20px)}
+.doc{right:2.5%;top:46px;width:62%;bottom:-20px;background:#fff;color:#1d1d1f;box-shadow:0 22px 70px rgba(0,0,0,.18),0 0 0 1px rgba(0,0,0,.08)}
+.doc .tl{background:#f4f4f5;border-bottom:1px solid #e3e3e5}
+.doc .page{padding:42px 64px;font:15px/1.7 "Iowan Old Style",Georgia,serif;color:#2a2a2a}
+.doc .page h1{font:600 26px/1.2 -apple-system,sans-serif;margin-bottom:16px;color:#111}
+.doc .page p{margin-bottom:14px}
+/* busy */
+#desk[data-bg=busy] .wall{background:
+  radial-gradient(40% 50% at 78% 70%,#ff4f8b 0%,transparent 70%),
+  radial-gradient(45% 55% at 92% 30%,#ffd23f 0%,transparent 70%),
+  radial-gradient(50% 60% at 60% 95%,#1fc8b4 0%,transparent 70%),
+  radial-gradient(55% 60% at 15% 80%,#5b5bff 0%,transparent 70%),
+  radial-gradient(60% 60% at 30% 10%,#ff8a3d 0%,transparent 70%),
+  conic-gradient(from 30deg at 70% 60%,#2e1b6b,#d6336c,#ffb000,#13a89e,#2e1b6b)}
+#desk[data-bg=busy] .menubar{background:rgba(255,255,255,.35);color:#111;backdrop-filter:blur(20px)}
+.busysvg{position:absolute;inset:0;width:100%;height:100%}
+.finder{left:5%;top:70px;width:46%;height:58%;background:rgba(246,246,248,.92);color:#222;box-shadow:0 22px 70px rgba(0,0,0,.35)}
+.finder .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:16px;padding:20px}
+.finder .grid div{aspect-ratio:1;border-radius:8px}
+.icons{position:absolute;right:18px;top:40px;display:flex;flex-direction:column;gap:20px;z-index:1}
+.icons div{width:54px;height:54px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,.3)}
+#desk .term,#desk .doc,#desk .finder,#desk .busysvg,#desk .icons{display:none}
+#desk[data-bg=dark] .term{display:block}
+#desk[data-bg=light] .doc{display:block}
+#desk[data-bg=busy] .finder,#desk[data-bg=busy] .busysvg,#desk[data-bg=busy] .icons{display:block}
+#desk[data-bg=busy] .icons{display:flex}
+
+/* the object: real size 420 x 420 pt */
+#obj{position:absolute;right:8px;bottom:8px;width:420px;height:420px;z-index:10}
+#obj canvas{width:100%;height:100%;display:block}
+
+/* demo / big */
+body.demo #desk .wall{background:radial-gradient(90% 90% at 50% 40%,#15171c 0%,#08090b 70%)}
+body.demo #desk[data-bg=dark] .term,body.demo .menubar{display:none}
+body.centered #obj{left:50%;top:50%;right:auto;bottom:auto;transform:translate(-50%,-50%)}
+
+/* grid sheet */
+#sheet{display:none;position:fixed;inset:0;background:#050506;padding:26px 30px}
+body.grid #sheet{display:block}
+body.grid #bar,body.grid #desk{display:none}
+#sheet h1{font-weight:600;font-size:17px;margin-bottom:14px;color:#ddd}
+#sheet h1 span{font-weight:400;color:#77746f;margin-left:10px}
+#cells{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:14px;height:calc(100% - 40px)}
+.cell{position:relative;background:radial-gradient(90% 80% at 50% 45%,#121418,#0a0b0d);border-radius:12px;overflow:hidden}
+.cell canvas{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%)}
+.cell .lab{position:absolute;left:0;right:0;bottom:12px;text-align:center}
+.cell .lab b{display:block;font-weight:600;font-size:14px;color:#e8e5de}
+.cell .lab span{color:#7c7973;font-size:12px}
+@media (prefers-reduced-motion:reduce){.seg button{transition:none}}
+
+/* embed: only the object, on a fully transparent page that is exactly the window */
+html.embed,html.embed body{background:transparent}
+html.embed #bar,html.embed #desk>:not(#obj),html.embed #sheet{display:none}
+html.embed #obj{position:fixed;left:0;top:0;right:auto;bottom:auto;width:100%;height:100%}
+/* drawn as its mirror image when the middle of the screen is to the right (see setAim) */
+html.embed #obj.mirror canvas{transform:scaleX(-1)}
+</style>
+</head>
+<body>
+<header id="bar">
+  <div class="name">Heliostat</div>
+  <div class="seg" id="segState" role="group" aria-label="State"></div>
+  <span class="seglabel">Sessions</span>
+  <div class="seg" id="segSess" role="group" aria-label="Sessions"></div>
+  <span class="seglabel">Desktop</span>
+  <div class="seg" id="segBg" role="group" aria-label="Background"></div>
+</header>
+
+<main id="desk" data-bg="dark">
+  <div class="wall"></div>
+  <svg class="busysvg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <g opacity=".55">
+      <path d="M0 610 C200 520 330 650 520 560 S860 470 1200 560 V800 H0Z" fill="#14123a"/>
+      <path d="M0 680 C240 610 420 720 640 650 S980 600 1200 660 V800 H0Z" fill="#0b0a22"/>
+    </g>
+    <g fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="2">
+      <circle cx="900" cy="300" r="180"/><circle cx="900" cy="300" r="240"/><circle cx="900" cy="300" r="300"/>
+      <path d="M600 0 L1200 520"/><path d="M700 0 L1200 430"/><path d="M800 0 L1200 350"/>
+    </g>
+    <g>
+      <rect x="760" y="430" width="120" height="120" rx="18" fill="#00d1ff" opacity=".7" transform="rotate(14 820 490)"/>
+      <rect x="980" y="520" width="150" height="90" rx="14" fill="#fff" opacity=".85" transform="rotate(-8 1055 565)"/>
+      <circle cx="1080" cy="420" r="46" fill="#111"/>
+      <circle cx="930" cy="640" r="60" fill="#ffe14d"/>
+    </g>
+  </svg>
+  <div class="menubar"><b></b><span>Finder</span><span>File</span><span>Edit</span><span>View</span><span>Window</span><div class="r"><span>Fri 9:41</span></div></div>
+  <div class="win term"><div class="tl"><i></i><i></i><i></i><span>ledger — claude</span></div>
+<pre><span class="g">~/projects/ledger</span> <span class="p">❯</span> claude
+  <span class="g">Reading src/reconcile.py</span>
+  <span class="g">Reading tests/test_reconcile.py</span>
+  Updating the matcher so refunds pair with their original charge.
+  <span class="ok">✓ Edited src/reconcile.py  (+18 −6)</span>
+  <span class="g">Running pytest -q</span>
+  <span class="ok">42 passed in 1.84s</span>
+  Next I want to run the migration against the staging copy.
+  <span class="g">Bash(python manage.py migrate --database staging)</span>
+  Allow this command?  1 Yes   2 Yes, always   3 No</pre></div>
+  <div class="win doc"><div class="tl"><i></i><i></i><i></i><span>Q3 close notes</span></div>
+    <div class="page"><h1>Quarter close: reconciliation notes</h1>
+    <p>Refunds issued after the statement date were matched to the wrong period in two of the three regional ledgers. The matcher now pairs each refund with its original charge before assigning a period, which moves 1,284 transactions and shifts recognised revenue by less than a tenth of a percent.</p>
+    <p>Open items for review: the staging migration, the duplicate vendor records flagged in July, and the variance in the APAC accrual. Each is small on its own; together they explain most of the gap between the preliminary and final numbers.</p>
+    <p>The audit trail for every moved transaction is attached in the appendix, grouped by ledger and then by month, with the original and corrected periods side by side so a reviewer can check any line in a few seconds.</p>
+    <p>Next steps are to rerun the close on staging, compare the trial balances, and sign off once the variance is under threshold.</p></div></div>
+  <div class="win finder"><div class="tl"><i></i><i></i><i></i><span>Photos</span></div>
+    <div class="grid">
+      <div style="background:linear-gradient(135deg,#ff9a3d,#ff3d77)"></div><div style="background:linear-gradient(135deg,#2bd4c0,#2a6bff)"></div><div style="background:linear-gradient(135deg,#ffe14d,#ff7a00)"></div><div style="background:linear-gradient(135deg,#7a5cff,#ff5ccf)"></div><div style="background:linear-gradient(135deg,#00b37a,#d4ff5c)"></div>
+      <div style="background:linear-gradient(135deg,#ff5c5c,#3d2bff)"></div><div style="background:linear-gradient(135deg,#222,#888)"></div><div style="background:linear-gradient(135deg,#ffb3c7,#ff4f8b)"></div><div style="background:linear-gradient(135deg,#5ce1ff,#0057ff)"></div><div style="background:linear-gradient(135deg,#ffd966,#00a3a3)"></div>
+    </div></div>
+  <div class="icons"><div style="background:linear-gradient(135deg,#4facfe,#00f2fe)"></div><div style="background:linear-gradient(135deg,#f6d365,#fda085)"></div><div style="background:linear-gradient(135deg,#a18cd1,#fbc2eb)"></div></div>
+  <div id="obj"></div>
+</main>
+
+<section id="sheet">
+  <h1>Heliostat<span>the six states, one session, real size scaled to fit</span></h1>
+  <div id="cells"></div>
+</section>
+
+<script>
+"use strict";
+/* =====================================================================
+   Heliostat: a round instrument of ~125 hexagonal mirrors in an anodized rim,
+   reflecting a dusk horizon. When Claude needs you, every mirror turns and
+   aims the low sun into your eye.
+   Simulation (JS springs) -> WebGL2 instanced hex prisms + lathe rim -> HDR bloom, shafts, glare.
+   ===================================================================== */
+const Q = new URLSearchParams(location.search);
+const STATES = ['working','asking','idle','done','confused','resting'];
+const LABEL = {working:'Working',asking:'Asking',idle:'Idle',done:'Done',confused:'Confused',resting:'Resting'};
+const DESC = {working:'a crest of sun crosses the mirror',asking:'every mirror turns to you',idle:'a still horizon, a rare glint',
+  done:'one mirror, one sweep of light',confused:'a dark fault, misregistered',resting:'mirrors face down'};
+const D2R = Math.PI/180, TAU = Math.PI*2;
+const DBG = Q.get('dbg')||'';
+
+/* ---------------- geometry constants (pt) ---------------- */
+const PITCH = 25.0, TS = 23.2, TH = 2.2, R_TILES = 147, RIM_IN = 160, RIM_OUT = 171, BOX = 420;
+const HALF_FOV = 19*D2R, TILT = 16*D2R, YAW = -22*D2R, CAMD = 210/Math.tan(HALF_FOV);
+const REST_AX = 14*D2R;              // tiles lean forward so the reflected horizon crosses the field
+const SUN = (()=>{const el=4*D2R, az=-14*D2R; return [Math.cos(el)*Math.sin(az), Math.sin(el), Math.cos(el)*Math.cos(az)];})();
+const HORIZON = 0.0;
+let ASK_DIR = 135*D2R;              // the asking sector turns toward the middle of the screen (up-left); embed mode sets it from setAim
+const RT = R_TILES/PITCH;           // field radius in tile units
+
+/* hex lattice cut by a circle */
+const TILES = (()=>{const out=[], s3=Math.sqrt(3)/2;
+  for(let j=-8;j<=8;j++)for(let i=-9;i<=9;i++){
+    const x=PITCH*(i+j/2), y=PITCH*j*s3, r=Math.hypot(x,y);
+    if(r<=R_TILES+0.1) out.push({x,y,r:r/PITCH,phi:Math.atan2(y,x)});
+  }
+  return out;})();
+const NT = TILES.length;
+
+/* panel rotation = rotY(YAW) * rotX(-TILT), column-major mat3 */
+function mul3(a,b){const o=new Array(9);for(let c=0;c<3;c++)for(let r=0;r<3;r++){o[c*3+r]=a[r]*b[c*3]+a[3+r]*b[c*3+1]+a[6+r]*b[c*3+2];}return o;}
+function rotX(t){const c=Math.cos(t),s=Math.sin(t);return [1,0,0, 0,c,s, 0,-s,c];}
+function rotY(t){const c=Math.cos(t),s=Math.sin(t);return [c,0,-s, 0,1,0, s,0,c];}
+const PANEL = mul3(rotY(YAW), rotX(-TILT));
+function m3v(m,v){return [m[0]*v[0]+m[3]*v[1]+m[6]*v[2], m[1]*v[0]+m[4]*v[1]+m[7]*v[2], m[2]*v[0]+m[5]*v[1]+m[8]*v[2]];}
+function m3tv(m,v){return [m[0]*v[0]+m[1]*v[1]+m[2]*v[2], m[3]*v[0]+m[4]*v[1]+m[5]*v[2], m[6]*v[0]+m[7]*v[1]+m[8]*v[2]];}
+function norm(v){const l=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/l,v[1]/l,v[2]/l];}
+const CAM = [0,0,CAMD];
+
+/* ---------------- small helpers ---------------- */
+function hash(n){const s=Math.sin(n*127.1+311.7)*43758.5453;return s-Math.floor(s);}
+function clamp01(x){return x<0?0:x>1?1:x;}
+function smooth(a,b,x){const t=clamp01((x-a)/(b-a));return t*t*(3-2*t);}
+function mix(a,b,t){return a+(b-a)*t;}
+function vnoise(x,y){const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi;
+  const h=(i,j)=>hash(i*57+j*131), u=xf*xf*(3-2*xf), v=yf*yf*(3-2*yf);
+  return (h(xi,yi)*(1-u)+h(xi+1,yi)*u)*(1-v)+(h(xi,yi+1)*(1-u)+h(xi+1,yi+1)*u)*v;}
+const ease={
+  inOutSine:t=>0.5-0.5*Math.cos(Math.PI*clamp01(t)),
+  inOutCubic:t=>{t=clamp01(t);return t<0.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;},
+  outExpo:t=>{t=clamp01(t);return t>=1?1:1-Math.pow(2,-10*t);}
+};
+function wrapA(a){a%=TAU; return a<0?a+TAU:a;}
+function angDiff(a,b){let d=(a-b)%TAU; if(d>Math.PI)d-=TAU; if(d<-Math.PI)d+=TAU; return d;}
+
+/* display-space colour -> linear HDR input for the hue-preserving ACES curve used in the composite */
+function invAces(p){p=Math.min(0.985,Math.max(0,p)); if(p<=0) return 0;
+  const a=2.51-2.43*p, b=0.03-0.59*p, c=-0.14*p; return (-b+Math.sqrt(b*b-4*a*c))/(2*a);}
+function lin(hex,gain){const n=parseInt(hex.slice(1),16), c=[(n>>16)&255,(n>>8)&255,n&255].map(x=>x/255);
+  const m=Math.max(...c,1e-4), k=invAces(m)/(m*1.05)*(gain||1);
+  return `vec3(${c.map(x=>(x*k).toFixed(5)).join(',')})`;}
+const MIRROR=1/0.80;   // mirrors return ~80% (Fresnel x silver tint); sky values are authored as seen in the mirror
+
+/* =====================================================================
+   SIMULATION
+   ===================================================================== */
+class Sim{
+  constructor(){
+    this.t = 0;
+    this.tiles = TILES.map((p,id)=>({id,x:p.x,y:p.y,u:p.x/PITCH,v:p.y/PITCH,r:p.r,phi:p.phi,seed:hash(id*1.37+0.2),
+      ax:REST_AX+1.15,ay:0,vx:0,vy:0,m:[0,0,1,0],sg:1,glint:0,seam:0,closed:1,zone:0,sax:0,say:0}));
+    this.zones=[{state:'resting',prev:'resting',T:-100,w:TAU,wt:TAU}];
+    this.g={core:0,ring:0,cx:0,cy:0,rimM:[0,0,1,0]};
+    this.dir=ASK_DIR;                  // where the focus sector points now; eases toward ASK_DIR
+    this.tgt={ax:0,ay:0,k:10,c:4,m:[0,0,0,0],sg:1,rate:3,glint:0,seam:0,closed:0};
+    this.layout(true); this.assign();
+  }
+  setZones(states){
+    const old=this.zones;
+    this.zones=states.map((s,k)=>{
+      const o=old[k];
+      if(o && o.state===s) return o;
+      return {state:s,prev:o?o.state:(old[0]?old[0].state:'resting'),T:this.t,w:o?o.w:TAU/states.length,wt:TAU/states.length};
+    });
+    this.layout(false);
+  }
+  /* like setZones, but each session keeps its slice and its running animation by key, not by position,
+     so a session closing in the middle of the list does not restart the ones after it */
+  setKeyedZones(list){
+    const old=this.zones, n=list.length;
+    this.zones=list.map(({key,state})=>{
+      const o=old.find(z=>z.key===key);
+      if(o && o.state===state) return o;
+      return {key,state,prev:o?o.state:'resting',T:this.t,w:o?o.w:TAU/n,wt:TAU/n};
+    });
+    this.layout(false);
+  }
+  /* sectors: an asking session widens to most of the disc and turns to face the screen; others become slim slices */
+  layout(snap){
+    const zs=this.zones, nz=zs.length, nAsk=zs.filter(z=>z.state==='asking').length;
+    const small=0.62;
+    zs.forEach(z=>{z.wt = nz===1?TAU : nAsk ? (z.state==='asking' ? (TAU-small*(nz-nAsk))/nAsk : small) : TAU/nz; if(snap) z.w=z.wt;});
+  }
+  stepLayout(dt){
+    const zs=this.zones, nz=zs.length, k=1-Math.exp(-dt*3.2); let acc=0;
+    zs.forEach(z=>{z.w+=(z.wt-z.w)*k; acc+=z.w;});
+    const sc=TAU/acc; zs.forEach(z=>z.w*=sc);
+    // the focus sector (first asking, else zone 0) is centred on ASK_DIR
+    let f=zs.findIndex(z=>z.state==='asking'); if(f<0) f=0;
+    let before=0; for(let i=0;i<f;i++) before+=zs[i].w;
+    this.dir+=angDiff(ASK_DIR,this.dir)*(1-Math.exp(-dt*3));   // turn smoothly when the window moves
+    this.start=this.dir - before - zs[f].w/2;
+    let a=this.start;
+    zs.forEach(z=>{z.a0=a; z.a1=a+z.w; z.ac=a+z.w/2; a+=z.w;
+      // sector centroid (tile units)
+      const al=Math.min(z.w,TAU-1e-3), rc= nz===1?0 : (4*RT*Math.sin(al/2))/(3*al);
+      z.cx=rc*Math.cos(z.ac); z.cy=rc*Math.sin(z.ac);
+    });
+  }
+  assign(){
+    const zs=this.zones, nz=zs.length;
+    for(const t of this.tiles){
+      let z=0;
+      if(nz>1){
+        if(t.r<0.5){ let f=zs.findIndex(q=>q.state==='asking'); z=f<0?0:f; }
+        else{ const rel=wrapA(t.phi-this.start); let acc=0; z=nz-1; for(let k=0;k<nz;k++){acc+=zs[k].w; if(rel<acc){z=k;break;}} }
+        // spokes: tiles straddling a sector boundary become dark separators
+        let sp=0; if(t.r>0.6){ for(const q of zs){ const d=Math.abs(Math.sin(angDiff(t.phi,q.a0)))*t.r, same=Math.cos(angDiff(t.phi,q.a0))>0; if(same&&d<0.42) sp=1; } }
+        t.spoke=sp;
+      } else t.spoke=0;
+      t.zone=z;
+    }
+  }
+  sunAngles(t){
+    const P=m3v(PANEL,[t.x,t.y,0]);
+    const toC=norm([CAM[0]-P[0],CAM[1]-P[1],CAM[2]-P[2]]);
+    const Nw=norm([SUN[0]+toC[0],SUN[1]+toC[1],SUN[2]+toC[2]]);
+    const Nl=m3tv(PANEL,Nw);
+    t.say=Math.asin(Math.max(-1,Math.min(1,Nl[0]))); t.sax=Math.atan2(-Nl[1],Nl[2]);
+  }
+  target(state,t,ts,z){
+    const o=this.tgt, T=this.t, u=t.u, v=t.v, sA=t.sax, sY=t.say;
+    o.m[0]=0;o.m[1]=0;o.m[2]=0;o.m[3]=0;o.sg=1;o.rate=3;o.glint=0;o.seam=0;o.closed=0;
+    switch(state){
+    case 'working':{
+      // one crest at a time sweeps the disc; its direction turns by the golden angle each pass
+      const per=2.6, n=Math.floor(T/per), ph=(T-n*per)/per;
+      const an=n*2.39996+0.7, dx=Math.cos(an), dy=Math.sin(an);
+      const s=mix(-RT-1.6, RT+1.6, ph);
+      const d=u*dx+v*dy-s, lat=-u*dy+v*dx, latPk=(hash(n*3.17+0.5)*2-1)*RT*0.55;
+      const w=Math.exp(-d*d/1.3);
+      const pk=Math.exp(-((lat-latPk)*(lat-latPk))/0.45)*w;
+      const bax=REST_AX+0.012*Math.sin(T*0.6+u*0.35+v*0.2), bay=0.006*Math.sin(T*0.45+v*0.3);
+      const f=Math.min(1, w*0.93 + pk*0.07);
+      o.ax=mix(bax,sA,f); o.ay=mix(bay,sY,f);
+      o.sg=mix(1, 0.6+0.4*hash(n*5.31+2.0), pk);
+      o.k=260; o.c=20; o.m[0]=0.12; o.m[2]=0.35; o.rate=3; break;}
+    case 'idle':{
+      // still water: the reflected horizon drifts as one hairline; one whole-mirror glint every 3.4 s
+      const drift=0.011*Math.sin(T*0.21)+0.006*Math.sin(T*0.13+1.0);
+      o.ax=REST_AX+drift+0.004*(vnoise(u*0.45+T*0.05,v*0.45-T*0.03)-0.5); o.ay=0.005*Math.sin(T*0.17)+0.003*(t.seed-0.5);
+      const w=Math.floor(T/3.4), ph=T-w*3.4, pick=Math.floor(hash(w*7.7+1)*NT);
+      if(t.id===pick){ const e=ph<0.6?ease.inOutSine(ph/0.6):ph<0.75?1:ph<1.35?1-ease.inOutSine((ph-0.75)/0.6):0; o.glint=e*0.55; }
+      o.k=9; o.c=4.2; o.m[2]=1; o.rate=1.5; break;}
+    case 'done':{
+      o.ax=REST_AX; o.ay=0;
+      if(ts<0.3){o.k=700;o.c=40;} else {o.k=60;o.c=14;}
+      const sil=smooth(0.35,3.2,ts); o.m[3]=sil; o.m[0]=0.25*(1-sil);
+      const g=(u+v)*0.7071, s=mix(-RT-2.2,RT+2.2,ease.inOutCubic((ts-0.32)/1.2));
+      o.glint = (ts>0.3&&ts<1.6) ? Math.exp(-(g-s)*(g-s)/0.35)*0.9 : 0;
+      o.rate=ts<0.35?30:3; break;}
+    case 'confused':{
+      const tear=0.9*Math.sin(u*0.55+1.1)+0.55*Math.sin(u*1.4+0.4)-0.2;
+      const d=v-tear, side=d>0?1:-1, dist=Math.abs(d);
+      const torn=smooth(0,1,ts*12-(u+RT));
+      o.ax=REST_AX+side*0.06*torn; o.ay=side*0.12*torn;
+      if(dist<0.5&&torn>0.5){o.ax=REST_AX+1.42; o.ay=0; o.seam=1;}
+      else if(dist<1.35&&torn>0.5&&hash(t.id*7.13+0.3)<0.17){o.ax=sA+0.004*Math.sin(T*1.3+t.seed*9); o.ay=sY; o.sg=0.8;}
+      // stepped stutter: hold each target 120-180 ms, then jump
+      const per=2.6, ph=T%per, burst=(ph<0.8)||(ts<1.3);
+      if(burst&&o.seam<0.5&&t.seed>0.3){ let acc=0,k=0; const tt=T%per; while(acc<tt&&k<40){acc+=0.12+0.06*hash(k*1.7+Math.floor(T/per));k++;}
+        const st=k+Math.floor(T/per)*41;
+        o.ax+=(hash(t.id*13.1+st)-0.5)*0.07; o.ay+=(hash(t.id*7.9+st*1.3)-0.5)*0.07; }
+      o.k=900; o.c=48; o.m[1]=1; o.rate=5; break;}
+    case 'resting':{
+      o.ax=REST_AX+1.15; o.ay=0.03*(t.seed-0.5); o.k=13; o.c=5.2; o.m[2]=1; o.closed=1; o.rate=1.2; break;}
+    case 'asking':{
+      const dx=u-z.cx, dy=v-z.cy, r=Math.hypot(dx,dy), rN=Math.min(1,r/(z.rmax||RT));
+      const hold=smooth(20,24,ts);
+      const t1=0.16+(1-rN)*0.62;       // outside in: the rim turns first, the centre mirror last
+      o.m[0]=1; o.rate=7;
+      if(ts<t1){
+        // anticipation: every mirror tips away, the field goes dark to a lattice of silver bevels
+        o.ax=REST_AX+0.5+0.04*t.seed; o.ay=0.05*(t.seed-0.5); o.k=520; o.c=24; o.sg=0.6;
+      } else {
+        const per=mix(4.2,6.5,hold), t0=2.4;
+        let bump=0;
+        if(ts>t0){const rt=(ts-t0)%per; const rr=(z.rmax||RT)+0.5-rt*8.5; bump=Math.exp(-((r-rr)*(r-rr))/0.5)*smooth(0,0.25,rt)*(rr>-0.5?1:0);}
+        const amp=mix(0.055,0.03,hold);
+        const miss=0.0115*r;            // outer mirrors aim a hair off: physical falloff, centre fully lit
+        const sh=0.0015*(Math.sin(T*1.7+t.seed*20)*0.6+(hash(t.id*3.1)-0.5)*0.8);
+        const sh2=0.0015*(Math.sin(T*1.3+t.seed*33)*0.6+(hash(t.id*5.7)-0.5)*0.8);
+        const ca=Math.cos(Math.atan2(dy,dx)), sa=Math.sin(Math.atan2(dy,dx));
+        o.ax=sA+bump*amp+sh-miss*sa; o.ay=sY-bump*amp*0.4+sh2+miss*ca;
+        o.k=125; o.c=10;
+        o.sg=(0.45+0.55*Math.exp(-r*r/16))*mix(1,0.7,hold);
+      }
+      break;}
+    }
+    return o;
+  }
+  step(dt){
+    const n=Math.max(1,Math.ceil(dt/(1/120))); const h=dt/n;
+    for(let s=0;s<n;s++) this.sub(h);
+  }
+  sub(dt){
+    this.t+=dt;
+    this.layout(false); this.stepLayout(dt); this.assign();
+    const zs=this.zones;
+    zs.forEach(z=>{z.rmax=0;});
+    for(const t of this.tiles){const z=zs[t.zone]; const r=Math.hypot(t.u-z.cx,t.v-z.cy); if(r>z.rmax) z.rmax=r;}
+    let core=0,cx=this.g.cx,cy=this.g.cy,ring=0;
+    zs.forEach(z=>{
+      if(z.state==='asking'){
+        const ts=this.t-z.T, hold=smooth(20,24,ts);
+        const lock=0.16+0.62+0.2;
+        const e=ease.outExpo((ts-lock)/0.25)*(1-0.42*hold);
+        const per=mix(4.2,6.5,hold), t0=2.4;
+        let pulse=0; if(ts>t0){const rt=(ts-t0)%per, tc=(z.rmax+0.5)/8.5; const q=rt-tc; pulse=q>0?Math.exp(-q*3.2)*smooth(0,0.06,q):0;}
+        if(e>=core){core=e; cx=z.cx; cy=z.cy; ring=pulse;}
+      }
+    });
+    const g=this.g;
+    g.coreAim=core;                          // where the core light is heading (desiredFps)
+    if(core>g.core) g.core=core; else g.core+=(core-g.core)*(1-Math.exp(-dt*2.4));
+    g.ring=ring;
+    g.cx+=(cx-g.cx)*(1-Math.exp(-dt*5)); g.cy+=(cy-g.cy)*(1-Math.exp(-dt*5));
+    const rm=[0,0,0,0];
+    for(const t of this.tiles){
+      this.sunAngles(t);
+      const z=zs[t.zone], ts=this.t-z.T;
+      let o=this.target(z.state,t,ts,z);
+      if(t.spoke){o.ax=REST_AX+1.3; o.ay=0; o.k=60; o.c=12; o.seam=1;}
+      t.vx+=(o.k*(o.ax-t.ax)-o.c*t.vx)*dt; t.vy+=(o.k*(o.ay-t.ay)-o.c*t.vy)*dt;
+      t.ax+=t.vx*dt; t.ay+=t.vy*dt;
+      const kr=1-Math.exp(-dt*o.rate);
+      for(let k=0;k<4;k++){ t.m[k]+=(o.m[k]-t.m[k])*kr; rm[k]+=t.m[k]; }
+      t.sg+=(o.sg-t.sg)*(1-Math.exp(-dt*6));
+      t.glint=o.glint;
+      t.seam+=(o.seam-t.seam)*(1-Math.exp(-dt*14));
+      t.closed+=(o.closed-t.closed)*(1-Math.exp(-dt*1.5));
+    }
+    for(let k=0;k<4;k++) g.rimM[k]=rm[k]/NT;
+  }
+  maxSpeed(skipSteady){let m=0;for(const t of this.tiles){
+    if(skipSteady && this.steadyZone(this.zones[t.zone])) continue;
+    const s=Math.abs(t.vx)+Math.abs(t.vy); if(s>m)m=s;}return m;}
+  /* Embed: zones whose mirrors keep moving for as long as the state lasts (the working crest, the
+     confused stutter, a question past its hold). Their motion is not a transition, so it must not
+     push the rate up to 40 fps; a zone counts as steady from STEADY_AFTER s after it changed state. */
+  steadyZone(z){
+    if(!z) return false;
+    const ts=this.t-z.T;
+    if(z.state==='asking') return ts>ASK_HOLD_T;
+    return (z.state==='working'||z.state==='confused') && ts>STEADY_AFTER;
+  }
+  desiredFps(){
+    let f=2;
+    for(const z of this.zones){
+      const ts=this.t-z.T;
+      let s={working:WORKING_FPS,asking:EMBED&&ts>ASK_HOLD_T?ASK_HOLD_FPS:60,idle:12,done:ts<5?60:4,confused:30,resting:ts<5?40:2}[z.state];
+      if(z.state==='idle'){const ph=this.t%3.4; if(ph<1.5) s=30;}
+      if(s>f)f=s;
+    }
+    if(this.maxSpeed(EMBED)>0.08) f=Math.max(f,40);
+    if(EMBED){
+      // the core light is changing (lighting up, softening into the hold, fading after the answer);
+      // a held question keeps it steady at ~0.58, which needs no 60 fps
+      if(Math.abs(this.g.core-this.g.coreAim)>0.01) f=60;
+    } else if(this.g.core>0.01 && this.g.core<0.99) f=60;
+    return f;
+  }
+}
+
+/* =====================================================================
+   MATRICES
+   ===================================================================== */
+function viewProj(W,H){
+  const m=Math.min(W,H), tanY=Math.tan(HALF_FOV)*H/m, asp=W/H, n=200, f=2000;
+  const fy=1/tanY, fx=fy/asp;
+  const P=new Float32Array([fx,0,0,0, 0,fy,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]);
+  P[12]+=P[8]*(-CAMD); P[13]+=P[9]*(-CAMD); P[14]+=P[10]*(-CAMD); P[15]+=P[11]*(-CAMD);
+  return P;
+}
+function project(VP,p){
+  const x=VP[0]*p[0]+VP[4]*p[1]+VP[8]*p[2]+VP[12], y=VP[1]*p[0]+VP[5]*p[1]+VP[9]*p[2]+VP[13], w=VP[3]*p[0]+VP[7]*p[1]+VP[11]*p[2]+VP[15];
+  const z=VP[2]*p[0]+VP[6]*p[1]+VP[10]*p[2]+VP[14];
+  return [x/w*0.5+0.5, y/w*0.5+0.5, z/w];
+}
+function coreWorld(sim){ return m3v(PANEL,[sim.g.cx*PITCH, sim.g.cy*PITCH, 22]); }
+
+/* =====================================================================
+   WEBGL2 RENDERER
+   ===================================================================== */
+const ENV_GLSL = `
+uniform vec3 uSun; uniform float uHor;
+// m = (warm, cold, dim, silver)
+vec3 sky(vec3 r, vec4 m){
+  float warm=m.x, cold=m.y, dim=m.z, silv=m.w;
+  float h=r.y-uHor;
+  vec2 rz=r.xz; float lz=length(rz); rz= lz>1e-4? rz/lz : vec2(0.,1.);
+  float az=0.5+0.5*dot(rz, normalize(uSun.xz)); float azk=az*az*az*az;
+  vec3 Z=mix(mix(mix(mix(${lin('#0b1630',MIRROR)}, ${lin('#0a1232',MIRROR)}, warm), ${lin('#0b1017',MIRROR)}, cold), ${lin('#0d1424',MIRROR)}, silv), ${lin('#060b1a',MIRROR)}, dim);
+  vec3 M=mix(mix(mix(mix(${lin('#1d2a4a',MIRROR)}, ${lin('#1b2550',MIRROR)}, warm), ${lin('#1a2230',MIRROR)}, cold), ${lin('#1b2638',MIRROR)}, silv), ${lin('#0e1630',MIRROR)}, dim);
+  vec3 G=mix(mix(mix(mix(${lin('#6b3524',MIRROR)}, ${lin('#8a3f18',MIRROR)}, warm), ${lin('#2a3444',MIRROR)}, cold), ${lin('#34425a',MIRROR)}, silv), ${lin('#1c1420',MIRROR)}, dim);
+  vec3 Hb=mix(mix(mix(mix(${lin('#ffd9a0',MIRROR*1.6)}, ${lin('#ffe2b0',MIRROR*1.0)}, warm), ${lin('#d4e4ff',MIRROR*1.3)}, cold), ${lin('#e2ecf8',MIRROR*1.4)}, silv), ${lin('#5a3a18',MIRROR*1.4)}, dim);
+  vec3 Ht=mix(mix(mix(mix(${lin('#ff9a3c',MIRROR*1.2)}, ${lin('#ff9030',MIRROR*1.6)}, warm), ${lin('#7f9fcc',MIRROR)}, cold), ${lin('#9fb2cc',MIRROR)}, silv), ${lin('#2a1a0c',MIRROR)}, dim);
+  vec3 S=mix(mix(${lin('#05070d',MIRROR)}, ${lin('#040609',MIRROR)}, cold), ${lin('#030409',MIRROR)}, dim);
+  vec3 c=mix(M, Z, smoothstep(0.03,0.55,h));
+  c+=G*(azk*exp(-max(h,0.)/mix(0.07,0.035,warm)) + mix(0.22,0.10,warm)*exp(-max(h,0.)/0.22)*(0.35+0.65*az));
+  vec3 sea=S + G*(0.10+0.25*azk)*exp(h/0.025);
+  c=mix(sea, c, smoothstep(-0.0012,0.0012,h));
+  float band=smoothstep(-0.0016,0.0006,h)*smoothstep(0.0115,0.0065,h);
+  vec3 bc=mix(Hb, Ht, smoothstep(0.0,0.0095,h))*(0.30+0.70*mix(azk,1.0,0.25*silv+0.15*cold));
+  c=mix(c, bc, band);
+  // night: a sparse reflected star field, continuous across coplanar mirrors and broken where they tilt
+  if(dim>0.01 && h>0.015){
+    vec2 sp=vec2(atan(r.x,r.z), asin(clamp(r.y,-1.0,1.0)))/0.0085;
+    vec2 ci=floor(sp), cf=fract(sp)-0.5;
+    float hs=fract(sin(dot(ci,vec2(12.9898,78.233)))*43758.5453);
+    vec2 off=vec2(fract(hs*13.7),fract(hs*91.3))-0.5;
+    float st=step(0.955,hs)*exp(-dot(cf-off*0.6,cf-off*0.6)/0.012)*(0.4+0.6*fract(hs*7.1));
+    c+=vec3(0.75,0.80,1.0)*st*0.22*dim*smoothstep(0.015,0.12,h);
+  }
+  float cd=dot(r,uSun), a2=max(2.0*(1.0-cd),0.0);
+  c+=mix(mix(vec3(1.0,0.70,0.42),vec3(1.0,0.52,0.18),warm),vec3(0.6,0.7,0.85),max(cold,silv))*exp(-a2/0.03)*mix(0.22,0.06,warm)*(1.0-0.85*dim);
+  return c;
+}
+vec3 sunCol(vec4 m){
+  vec3 s=mix(vec3(1.0,0.74,0.48), vec3(1.0,0.56,0.22), m.x);
+  s=mix(s, vec3(0.70,0.82,1.0), m.y);
+  s=mix(s, vec3(0.86,0.92,1.0), m.w);
+  return s;
+}`;
+
+const VS_TILE=`#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNor;
+layout(location=2) in vec4 iA; layout(location=3) in vec4 iM; layout(location=4) in vec4 iO; layout(location=5) in vec4 iE;
+uniform mat4 uVP; uniform mat3 uPanel; uniform vec3 uSize;
+out vec3 vW; out vec3 vL; out vec3 vLN; flat out mat3 vR; flat out vec4 vM; flat out vec4 vO; flat out vec4 vE; flat out vec3 vC;
+void main(){
+  float ax=iA.z+0.002*sin(iE.y*91.0), ay=iA.w+0.002*sin(iE.y*57.0+1.3);   // per-mirror wobble: never CG-perfect
+  float cx=cos(ax), sx=sin(ax), cy=cos(ay), sy=sin(ay);
+  mat3 rY=mat3(cy,0.,-sy, 0.,1.,0., sy,0.,cy);
+  mat3 rX=mat3(1.,0.,0., 0.,cx,sx, 0.,-sx,cx);
+  mat3 R=uPanel*rX*rY;
+  vec3 c=uPanel*vec3(iA.xy,0.);
+  vec3 w=c + R*(aPos*uSize);
+  vW=w; vL=aPos; vLN=aNor; vR=R; vM=iM; vO=iO; vE=iE; vC=c;
+  gl_Position=uVP*vec4(w,1.);
+}`;
+const FS_TILE=`#version 300 es
+precision highp float;
+in vec3 vW; in vec3 vL; in vec3 vLN; flat in mat3 vR; flat in vec4 vM; flat in vec4 vO; flat in vec4 vE; flat in vec3 vC;
+uniform vec3 uCam; uniform float uOut;
+out vec4 o;
+${ENV_GLSL}
+const vec3 METAL_D=${lin('#0e1014')}; const vec3 METAL_L=${lin('#3a3f48')}; const vec3 REST_RIM=${lin('#2a2f38',1.4)};
+float sunAng(vec3 r){ return sqrt(max(2.0*(1.0-dot(r,uSun)),0.0)); }
+void main(){
+  vec3 V=normalize(vW-uCam);
+  float seam=vO.x, closed=vO.y;
+  vec3 sc=sunCol(vM);
+  vec3 c;
+  vec2 q=vL.xy, aq=abs(q);
+  float hx=max(aq.x, 0.5*aq.x+0.8660254*aq.y);
+  float e=0.5-hx;
+  vec2 dir= aq.x > 0.5*aq.x+0.8660254*aq.y ? vec2(sign(q.x),0.) : vec2(0.5*sign(q.x),0.8660254*sign(q.y));
+  if(vLN.z>0.5){
+    float bev=1.0-smoothstep(0.0,0.075,e);
+    vec3 N=normalize(vR*normalize(vec3(dir*bev*0.95,1.0)));
+    vec3 r=reflect(V,N);
+    float cv=clamp(dot(-V,N),0.0,1.0);
+    float F=0.92+0.08*pow(1.0-cv,5.0);
+    c=sky(r,vM)*F*vec3(0.85,0.875,0.91);
+    c*=mix(0.5,1.0,smoothstep(0.08,0.55,cv));               // faces darken as they go edge-on
+    c*=mix(1.0,0.62,bev);
+    // whole-face flare: a flat mirror aimed near the sun lights edge to edge
+    vec3 Vc=normalize(vC-uCam), Nt=vR[2];
+    vec3 rc=reflect(Vc,Nt);
+    float th=sunAng(rc);
+    float face=exp(-(th*th)/(0.035*0.035)) + 0.010*exp(-(th*th)/(0.13*0.13));
+    vec3 d=rc-uSun; vec2 dl=vec2(dot(d,vR[0]),dot(d,vR[1]));
+    vec2 hc=clamp(-dl*8.5, vec2(-0.28), vec2(0.28));
+    float hot=exp(-dot(q-hc,q-hc)/0.016)*exp(-(th*th)/(0.032*0.032));
+    float flat_=1.0-bev;
+    c+=sc*(face*44.0*flat_ + hot*16.0*(1.0-0.6*bev))*vE.x;
+    c+=mix(vec3(1.0,0.86,0.70),vec3(0.80,0.88,1.0),vM.w*0.6+0.4*step(0.001,vM.w))*vE.z*14.0*(0.25+0.75*flat_);                       // glint (idle / done sweep)
+    // silver bevel edge: catches sky and sun as the mirror turns
+    float rim=smoothstep(0.022,0.004,e);
+    vec3 rN=normalize(vR*normalize(vec3(dir*1.7,1.0)));
+    vec3 rr=reflect(V,rN);
+    float rs=sunAng(rr);
+    c+=rim*(sky(rr,vM)*0.75 + vec3(0.030,0.032,0.038) + sc*exp(-rs*rs/0.006)*5.0);
+    c*=1.0-seam;
+    c=mix(c, c*0.35, closed);
+  } else if(vLN.z<-0.5){
+    vec3 N=vR*vec3(0.,0.,-1.);
+    float l=0.5+0.5*N.y;
+    c=METAL_D*(0.7+0.8*l) + sky(reflect(V,N),vec4(vM.xy,1.,vM.w))*0.05;
+    // the upper edges catch a cool rim so a closed field still reads as an object
+    vec3 wd=vR*vec3(dir,0.);
+    float edge=smoothstep(0.035,0.0,e)*smoothstep(0.0,0.5,wd.y);
+    c+=edge*REST_RIM*(0.35+0.65*closed);
+    c*=1.0-0.85*seam;
+  } else {
+    vec3 N=normalize(vR*vLN);
+    c=sky(reflect(V,N),vM)*0.45 + METAL_L*0.35;
+    c*=1.0-0.9*seam;
+  }
+  o=vec4(c*uOut,1.0);
+}`;
+const VS_RIM=`#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNor; layout(location=2) in float aMat;
+uniform mat4 uVP; uniform mat3 uPanel;
+out vec3 vW; out vec3 vN; out float vMat; out vec3 vP;
+void main(){ vec3 w=uPanel*aPos; vW=w; vN=uPanel*aNor; vMat=aMat; vP=aPos; gl_Position=uVP*vec4(w,1.); }`;
+const FS_RIM=`#version 300 es
+precision highp float;
+in vec3 vW; in vec3 vN; in float vMat; in vec3 vP;
+uniform vec3 uCam; uniform float uOut; uniform vec4 uM; uniform vec3 uCoreW; uniform float uCore; uniform mat3 uPanel;
+out vec4 o;
+${ENV_GLSL}
+const vec3 METAL_D=${lin('#0e1014')}; const vec3 METAL_L=${lin('#3a3f48')};
+void main(){
+  vec3 N=normalize(vN), V=normalize(vW-uCam), r=reflect(V,N);
+  vec3 c;
+  if(vMat<0.5){
+    vec3 L=normalize(vec3(-0.35,0.85,0.45));
+    float k=clamp(dot(N,L),0.0,1.0);
+    float fr=pow(1.0-clamp(dot(-V,N),0.0,1.0),4.0);
+    c=mix(METAL_D, METAL_L, pow(k,6.0)*0.9)*0.8;
+    c+=sky(r,uM)*(0.04+0.5*fr);
+    float th=sqrt(max(2.0*(1.0-dot(r,uSun)),0.0));
+    c+=sunCol(uM)*exp(-th*th/0.0035)*7.0*(1.0-0.8*uM.z);      // one sun-catching edge
+    // the mirrors' light bounces onto the inner wall when they converge
+    vec3 tc=uCoreW-vW; float dd=length(tc);
+    c+=vec3(1.0,0.55,0.22)*uCore*max(dot(N,tc/dd),0.0)*exp(-dd/120.0)*1.4;
+  } else {
+    float rr=length(vP.xy);
+    c=vec3(0.0035,0.004,0.0055) + sky(r,uM)*0.025;
+    c+=vec3(1.0,0.55,0.22)*uCore*0.06*exp(-rr/90.0);
+  }
+  o=vec4(c*uOut,1.0);
+}`;
+const VS_FS=`#version 300 es
+out vec2 v; void main(){ vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2); v=p; gl_Position=vec4(p*2.-1.,0.,1.);}`;
+const FS_BRIGHT=`#version 300 es
+precision highp float; in vec2 v; uniform sampler2D t; uniform vec2 px; uniform float thr; out vec4 o;
+void main(){
+  vec3 c=(texture(t,v+px*vec2(-.5,-.5)).rgb+texture(t,v+px*vec2(.5,-.5)).rgb+texture(t,v+px*vec2(-.5,.5)).rgb+texture(t,v+px*vec2(.5,.5)).rgb)*.25;
+  float l=max(c.r,max(c.g,c.b));
+  float s=clamp(l-thr,0.,thr*2.); s=s*s/(4.*thr+1e-4); float w=max(s,l-thr*2.)/max(l,1e-4);
+  o=vec4(c*max(w,0.),1.);
+}`;
+const FS_DOWN=`#version 300 es
+precision highp float; in vec2 v; uniform sampler2D t; uniform vec2 px; out vec4 o;
+void main(){ vec3 c=texture(t,v).rgb*4.;
+  c+=texture(t,v+px*vec2(-1,-1)).rgb+texture(t,v+px*vec2(1,1)).rgb+texture(t,v+px*vec2(1,-1)).rgb+texture(t,v+px*vec2(-1,1)).rgb;
+  o=vec4(c/8.,1.);}`;
+const FS_UP=`#version 300 es
+precision highp float; in vec2 v; uniform sampler2D t; uniform sampler2D add; uniform vec2 px; uniform float aw; out vec4 o;
+void main(){ vec3 c=vec3(0.);
+  c+=texture(t,v+px*vec2(-2,0)).rgb+texture(t,v+px*vec2(2,0)).rgb+texture(t,v+px*vec2(0,-2)).rgb+texture(t,v+px*vec2(0,2)).rgb;
+  c+=(texture(t,v+px*vec2(-1,-1)).rgb+texture(t,v+px*vec2(1,1)).rgb+texture(t,v+px*vec2(1,-1)).rgb+texture(t,v+px*vec2(-1,1)).rgb)*2.;
+  o=vec4(c/12.+texture(add,v).rgb*aw,1.);}`;
+/* light shafts: radial blur of the bright pass, masked by low-frequency angular noise into 6-9 irregular shafts */
+const FS_RAYS=`#version 300 es
+precision highp float; in vec2 v; uniform sampler2D t; uniform vec2 uC; uniform vec2 uBoxS; uniform float uT; out vec4 o;
+float h(float n){return fract(sin(n)*43758.5453);}
+float np(float x,float P){float i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(h(mod(i,P)+1.7),h(mod(i+1.,P)+1.7),f);}
+void main(){
+  vec2 d=v-uC; vec3 acc=vec3(0.); float w=1.; vec2 st=d*(0.9/48.); vec2 p=v-st*(0.35+0.3*h(dot(v,vec2(91.7,37.3))));
+  for(int i=0;i<48;i++){ p-=st; acc+=texture(t,p).rgb*w; w*=0.958; }
+  acc/=22.;
+  vec2 db=d/uBoxS; float r=length(db);
+  float ang=atan(db.y, db.x);
+  float a=ang/6.2831853;   // periodic around the circle, so there is no seam at +-pi
+  float sh=smoothstep(0.58,0.98,np(a*9.0+uT*0.03,9.0));
+  sh=pow(sh,1.6)*(0.45+0.55*np(a*23.0-uT*0.02,23.0));
+  sh*=1.0-smoothstep(0.30,0.48,r);
+  o=vec4(acc*sh,1.);
+}`;
+const FS_COMP=`#version 300 es
+precision highp float; in vec2 v;
+uniform sampler2D uScene, uBloom, uRays; uniform float uDec, uBloomAmt, uRaysAmt, uCore, uRing, uT;
+uniform vec2 uC, uBoxS, uObjC, uObjR;
+out vec4 o;
+float h(float n){return fract(sin(n)*43758.5453);}
+float acesf(float x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.,1.);}
+vec3 aces(vec3 x){
+  float m=max(x.r,max(x.g,x.b)); if(m<1e-5) return vec3(0.);
+  vec3 c=x*(acesf(m)/m);
+  float burn=smoothstep(1.2,9.0,m);
+  return mix(c, vec3(acesf(m))*vec3(1.0,0.97,0.9), burn*burn*0.9);
+}
+void main(){
+  vec4 s=texture(uScene,v); s.rgb*=uDec;
+  vec3 b=texture(uBloom,v).rgb*uDec;
+  vec3 ry=texture(uRays,v).rgb*uDec;
+  vec2 bp=(v-0.5)/uBoxS;
+  vec2 ab=abs(bp); float sq=pow(pow(ab.x,4.)+pow(ab.y,4.),0.25);
+  float mask=1.0-smoothstep(0.30,0.5,sq);
+  vec2 dp=(v-uC)/uBoxS; float r=length(dp);
+  float k=uCore*(1.0+uRing*0.4);
+  // core: small white-hot point, warm halo that cools to warm white, short tapered streak with cool ends
+  float hot=exp(-r*r/0.00012)*110.0 + exp(-r*r/0.0008)*6.0 + exp(-r*r/0.004)*1.0;
+  float halo=exp(-r*r/0.0045)*1.2 + exp(-r*r/0.03)*0.32 + 0.016/(r*r*45.0+0.1) + exp(-r*r/0.045)*0.5*(1.0-0.6*s.a);
+  float sx=abs(dp.x);
+  float streak=exp(-abs(dp.y)/0.0028)*exp(-sx/0.18)*1.3*(1.0-smoothstep(0.34,0.46,sx));
+  vec3 warmC=vec3(1.0,0.56,0.20), whiteC=vec3(1.0,0.945,0.86);
+  vec3 haloC=mix(warmC, whiteC, smoothstep(0.05,0.14,r)*0.85);
+  vec3 streakC=mix(vec3(1.0,0.66,0.34), vec3(0.50,0.65,1.0)*0.9, smoothstep(0.12,0.30,sx));
+  vec3 coreC=vec3(1.0,0.90,0.76)*hot + haloC*halo + streakC*streak;
+  vec3 rays=ry*uRaysAmt*smoothstep(0.02,0.10,r)*mix(1.0,0.12,s.a);
+  rays=mix(rays, vec3(dot(rays,vec3(0.3,0.55,0.15)))*whiteC, smoothstep(0.08,0.22,r)*0.7);
+  vec3 bl=b*uBloomAmt;
+  bl=mix(bl, vec3(dot(bl,vec3(0.3,0.55,0.15)))*whiteC, (1.0-s.a)*0.55);
+  vec3 glow=(bl + rays + coreC*k)*mask;
+  vec3 col=s.rgb+glow;
+  vec3 tm=aces(col*1.05);
+  vec3 tg=aces(glow*1.05);
+  float mg=max(tg.r,max(tg.g,tg.b));
+  float ag=min(mg, smoothstep(0.03,0.5,mg));   // faint glow fades out faster; alpha never exceeds the light, so it never darkens a white desktop
+  float a=s.a+ag*(1.0-s.a);
+  // one soft contact shadow under the instrument
+  vec2 sd=(v-uObjC-vec2(0.022*uBoxS.x,-0.034*uBoxS.y))/uObjR;
+  float sdf=(length(sd)-0.90)*min(uObjR.x/uBoxS.x,uObjR.y/uBoxS.y)*420.0;
+  float shA=0.35*exp(-max(sdf,0.0)*max(sdf,0.0)/(2.0*16.0*16.0));
+  vec2 ed=min(v,1.0-v); shA*=smoothstep(0.0,0.05,ed.x)*smoothstep(0.0,0.05,ed.y);
+  a=a+shA*(1.0-a);
+  float dith=(h(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))-0.5)/255.0;
+  tm=min(tm+dith*a, vec3(a));
+  o=vec4(tm,a);
+}`;
+
+/* hexagonal prism, pointy-top, flat-to-flat = 1: top fan, bottom fan, six sides */
+function hexGeom(){
+  const pos=[],nor=[],idx=[], R=1/Math.sqrt(3);
+  const vtx=k=>{const a=(30+60*k)*D2R; return [R*Math.cos(a),R*Math.sin(a)];};
+  for(const zs of [0.5,-0.5]){
+    const b=pos.length/3; pos.push(0,0,zs); nor.push(0,0,Math.sign(zs));
+    for(let k=0;k<6;k++){const [x,y]=vtx(k); pos.push(x,y,zs); nor.push(0,0,Math.sign(zs));}
+    for(let k=0;k<6;k++){ if(zs>0) idx.push(b,b+1+k,b+1+(k+1)%6); else idx.push(b,b+1+(k+1)%6,b+1+k); }
+  }
+  for(let k=0;k<6;k++){
+    const [x0,y0]=vtx(k),[x1,y1]=vtx((k+1)%6), a=(60+60*k)*D2R, n=[Math.cos(a),Math.sin(a),0];
+    const b=pos.length/3;
+    pos.push(x0,y0,-0.5, x1,y1,-0.5, x1,y1,0.5, x0,y0,0.5); for(let i=0;i<4;i++) nor.push(...n);
+    idx.push(b,b+1,b+2,b,b+2,b+3);
+  }
+  return {pos:new Float32Array(pos),nor:new Float32Array(nor),idx:new Uint16Array(idx)};
+}
+/* the instrument body: a lathe-turned anodized rim plus a dark back plate */
+function rimGeom(){
+  const S=160, strips=[];
+  const arc=(cx,cz,rad,a0,a1,n)=>{const p=[];for(let i=0;i<=n;i++){const a=(a0+(a1-a0)*i/n)*D2R;p.push([cx+rad*Math.cos(a),cz+rad*Math.sin(a),Math.cos(a),Math.sin(a)]);}return p;};
+  strips.push([[RIM_IN,-9,-1,0],[RIM_IN,0.6,-1,0]]);
+  strips.push(arc(RIM_IN+2.4,0.6,2.4,180,90,6));
+  strips.push([[RIM_IN+2.4,3.0,0,1],[RIM_OUT-3.2,3.0,0,1]]);
+  strips.push(arc(RIM_OUT-3.2,-0.2,3.2,90,0,8));
+  strips.push([[RIM_OUT,-0.2,1,0],[RIM_OUT,-12,1,0]]);
+  const pos=[],nor=[],mat=[],idx=[];
+  for(const st of strips){
+    const b=pos.length/3;
+    for(let s=0;s<=S;s++){const f=s/S*TAU, c=Math.cos(f), sn=Math.sin(f);
+      for(const [r,z,nr,nz] of st){pos.push(r*c,r*sn,z); nor.push(nr*c,nr*sn,nz); mat.push(0);}}
+    const L=st.length;
+    for(let s=0;s<S;s++)for(let i=0;i<L-1;i++){const a=b+s*L+i, bb=b+(s+1)*L+i; idx.push(a,bb,a+1, a+1,bb,bb+1);}
+  }
+  // back plate
+  const b=pos.length/3; pos.push(0,0,-8); nor.push(0,0,1); mat.push(1);
+  for(let s=0;s<=S;s++){const f=s/S*TAU; pos.push(RIM_IN*Math.cos(f),RIM_IN*Math.sin(f),-8); nor.push(0,0,1); mat.push(1);}
+  for(let s=0;s<S;s++) idx.push(b,b+1+s,b+2+s);
+  return {pos:new Float32Array(pos),nor:new Float32Array(nor),mat:new Float32Array(mat),idx:new Uint32Array(idx)};
+}
+
+class GLRenderer{
+  constructor(canvas,preserve){
+    const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:false,preserveDrawingBuffer:!!preserve,powerPreference:'high-performance'});
+    if(!gl) throw new Error('no webgl2');
+    this.gl=gl; this.canvas=canvas;
+    this.hdr=!!gl.getExtension('EXT_color_buffer_float');
+    gl.getExtension('OES_texture_float_linear');
+    this.out=this.hdr?1:1/16;
+    const mk=(vs,fs)=>{const p=gl.createProgram();
+      for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+        if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));gl.attachShader(p,s);}
+      gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      const u={}; const n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);
+      for(let i=0;i<n;i++){const inf=gl.getActiveUniform(p,i); u[inf.name.replace('[0]','')]=gl.getUniformLocation(p,inf.name);}
+      return {p,u};};
+    this.pTile=mk(VS_TILE,FS_TILE); this.pRim=mk(VS_RIM,FS_RIM);
+    this.pBright=mk(VS_FS,FS_BRIGHT); this.pDown=mk(VS_FS,FS_DOWN); this.pUp=mk(VS_FS,FS_UP);
+    this.pRays=mk(VS_FS,FS_RAYS); this.pComp=mk(VS_FS,FS_COMP);
+    const buf=(data,loc,size)=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,size,gl.FLOAT,false,0,0);};
+    // tiles
+    const g=hexGeom(); this.nIdx=g.idx.length;
+    this.vao=gl.createVertexArray(); gl.bindVertexArray(this.vao);
+    buf(g.pos,0,3); buf(g.nor,1,3);
+    let ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,g.idx,gl.STATIC_DRAW);
+    this.inst=new Float32Array(NT*16);
+    this.ibuf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,this.ibuf); gl.bufferData(gl.ARRAY_BUFFER,this.inst.byteLength,gl.DYNAMIC_DRAW);
+    for(let k=0;k<4;k++){gl.enableVertexAttribArray(2+k);gl.vertexAttribPointer(2+k,4,gl.FLOAT,false,64,k*16);gl.vertexAttribDivisor(2+k,1);}
+    gl.bindVertexArray(null);
+    // rim
+    const rg=rimGeom(); this.nRim=rg.idx.length;
+    this.rvao=gl.createVertexArray(); gl.bindVertexArray(this.rvao);
+    buf(rg.pos,0,3); buf(rg.nor,1,3); buf(rg.mat,2,1);
+    ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,rg.idx,gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    this.fsVao=gl.createVertexArray();
+    this.w=0;this.h=0;
+  }
+  tex(w,h){const gl=this.gl,t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+    if(this.hdr) gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,w,h,0,gl.RGBA,gl.HALF_FLOAT,null);
+    else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);
+    return {t,f,w,h};}
+  resize(w,h){
+    if(w===this.w&&h===this.h) return; const gl=this.gl; this.w=w;this.h=h;
+    this.free();
+    this.canvas.width=w;this.canvas.height=h;
+    const samples=Math.min(4,gl.getParameter(gl.MAX_SAMPLES));
+    this.msFbo=gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER,this.msFbo);
+    const cr=gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER,cr);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER,samples,this.hdr?gl.RGBA16F:gl.RGBA8,w,h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.RENDERBUFFER,cr);
+    const dr=gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER,dr);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER,samples,gl.DEPTH_COMPONENT24,w,h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,dr);
+    this.msColor=cr; this.msDepth=dr;
+    this.scene=this.tex(w,h);
+    const lv=[];let lw=w>>1,lh=h>>1; for(let i=0;i<6;i++){lv.push(this.tex(Math.max(1,lw),Math.max(1,lh)));lw>>=1;lh>>=1;}
+    this.lv=lv; this.up=lv.slice(0,5).map(l=>this.tex(l.w,l.h));
+    this.rays=this.tex(lv[1].w,lv[1].h);
+  }
+  /* free the previous size's buffers now (about 150 MB at 1680 px with 4x MSAA) instead of whenever GC runs */
+  free(){
+    const gl=this.gl; if(!this.msFbo) return;
+    gl.deleteFramebuffer(this.msFbo); gl.deleteRenderbuffer(this.msColor); gl.deleteRenderbuffer(this.msDepth);
+    for(const t of [this.scene,...this.lv,...this.up,this.rays]){ gl.deleteTexture(t.t); gl.deleteFramebuffer(t.f); }
+  }
+  pack(sim){
+    const a=this.inst;
+    for(const t of sim.tiles){const o=t.id*16;
+      a[o]=t.x;a[o+1]=t.y;a[o+2]=t.ax;a[o+3]=t.ay;
+      a[o+4]=t.m[0];a[o+5]=t.m[1];a[o+6]=t.m[2];a[o+7]=t.m[3];
+      a[o+8]=t.seam;a[o+9]=t.closed;a[o+10]=0;a[o+11]=0;
+      a[o+12]=t.sg;a[o+13]=t.seed;a[o+14]=t.glint;a[o+15]=0;}
+  }
+  pass(prog,target,setup){const gl=this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER,target?target.f:null);
+    gl.viewport(0,0,target?target.w:this.w,target?target.h:this.h); gl.useProgram(prog.p); setup(prog.u);
+    gl.bindVertexArray(this.fsVao); gl.drawArrays(gl.TRIANGLES,0,3);}
+  bind(unit,tex,loc){const gl=this.gl;gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,tex.t);gl.uniform1i(loc,unit);}
+  render(sim,cssW,cssH){
+    const gl=this.gl, w=this.w, h=this.h;
+    this.pack(sim);
+    const VP=viewProj(cssW,cssH), g=sim.g, cwW=coreWorld(sim);
+    gl.bindBuffer(gl.ARRAY_BUFFER,this.ibuf); gl.bufferSubData(gl.ARRAY_BUFFER,0,this.inst);
+    // ---- scene
+    gl.bindFramebuffer(gl.FRAMEBUFFER,this.msFbo); gl.viewport(0,0,w,h);
+    gl.clearColor(0,0,0,0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
+    let P=this.pRim; gl.useProgram(P.p); gl.bindVertexArray(this.rvao);
+    gl.uniformMatrix4fv(P.u.uVP,false,VP); gl.uniformMatrix3fv(P.u.uPanel,false,PANEL);
+    gl.uniform3fv(P.u.uCam,CAM); gl.uniform3fv(P.u.uSun,SUN); gl.uniform1f(P.u.uHor,HORIZON); gl.uniform1f(P.u.uOut,this.out);
+    gl.uniform4fv(P.u.uM,g.rimM); gl.uniform3fv(P.u.uCoreW,cwW); gl.uniform1f(P.u.uCore,g.core);
+    gl.drawElements(gl.TRIANGLES,this.nRim,gl.UNSIGNED_INT,0);
+    P=this.pTile; gl.useProgram(P.p); gl.bindVertexArray(this.vao);
+    gl.uniformMatrix4fv(P.u.uVP,false,VP); gl.uniformMatrix3fv(P.u.uPanel,false,PANEL); gl.uniform3f(P.u.uSize,TS,TS,TH);
+    gl.uniform3fv(P.u.uCam,CAM); gl.uniform3fv(P.u.uSun,SUN); gl.uniform1f(P.u.uHor,HORIZON); gl.uniform1f(P.u.uOut,this.out);
+    gl.drawElementsInstanced(gl.TRIANGLES,this.nIdx,gl.UNSIGNED_SHORT,0,NT);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER,this.msFbo); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,this.scene.f);
+    gl.blitFramebuffer(0,0,w,h,0,0,w,h,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+    // ---- bloom chain
+    const lv=this.lv;
+    this.pass(this.pBright,lv[0],u=>{this.bind(0,this.scene,u.t);gl.uniform2f(u.px,1/w,1/h);gl.uniform1f(u.thr,1.2*this.out);});
+    for(let i=1;i<lv.length;i++){const src=lv[i-1];
+      this.pass(this.pDown,lv[i],u=>{this.bind(0,src,u.t);gl.uniform2f(u.px,1/src.w,1/src.h);});}
+    let low=lv[lv.length-1];
+    for(let i=lv.length-2;i>=0;i--){const dst=this.up[i], add=lv[i], src=low;
+      this.pass(this.pUp,dst,u=>{this.bind(0,src,u.t);this.bind(1,add,u.add);gl.uniform2f(u.px,0.5/src.w,0.5/src.h);gl.uniform1f(u.aw,1.0);});
+      low=dst;}
+    const cw=project(VP,cwW);
+    const m=Math.min(cssW,cssH), bs=BOX/420*m, bsx=bs/cssW, bsy=bs/cssH;
+    if(g.core>0.003){
+      this.pass(this.pRays,this.rays,u=>{this.bind(0,lv[2],u.t);gl.uniform2f(u.uC,cw[0],cw[1]);gl.uniform2f(u.uBoxS,bsx,bsy);gl.uniform1f(u.uT,sim.t);});
+    } else { gl.bindFramebuffer(gl.FRAMEBUFFER,this.rays.f); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT); }
+    // ---- composite
+    const oc=project(VP,m3v(PANEL,[0,0,0])), ox=project(VP,m3v(PANEL,[RIM_OUT,0,0])), oy=project(VP,m3v(PANEL,[0,RIM_OUT,0]));
+    const orx=Math.hypot(ox[0]-oc[0],ox[1]-oc[1]), ory=Math.hypot(oy[0]-oc[0],oy[1]-oc[1]);
+    this.pass(this.pComp,null,u=>{
+      this.bind(0,this.scene,u.uScene);this.bind(1,this.up[0],u.uBloom);this.bind(2,this.rays,u.uRays);
+      gl.uniform1f(u.uDec,1/this.out); gl.uniform1f(u.uBloomAmt,DBG.includes('b')?0:0.16+0.03*g.core); gl.uniform1f(u.uRaysAmt,DBG.includes('r')?0:0.5*g.core);
+      gl.uniform1f(u.uCore,DBG.includes('c')?0:g.core); gl.uniform1f(u.uRing,g.ring); gl.uniform1f(u.uT,sim.t);
+      gl.uniform2f(u.uC,cw[0],cw[1]); gl.uniform2f(u.uBoxS,bsx,bsy);
+      gl.uniform2f(u.uObjC,oc[0],oc[1]); gl.uniform2f(u.uObjR,orx,ory);
+    });
+  }
+}
+
+/* =====================================================================
+   CANVAS 2D FALLBACK (no WebGL2): same simulation, flat-shaded hexes in a rim
+   ===================================================================== */
+function aces(x){return Math.min(1,Math.max(0,(x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)));}
+class C2DRenderer{
+  constructor(canvas){this.canvas=canvas;this.ctx=canvas.getContext('2d');this.w=0;this.h=0;}
+  resize(w,h){if(w===this.w&&h===this.h)return;this.w=w;this.h=h;this.canvas.width=w;this.canvas.height=h;}
+  render(sim,cssW,cssH){
+    const ctx=this.ctx,w=this.w,h=this.h,VP=viewProj(cssW,cssH);
+    ctx.clearRect(0,0,w,h);
+    const scr=p=>{const q=project(VP,p);return [q[0]*w,(1-q[1])*h];};
+    // rim
+    ctx.beginPath();
+    for(let s=0;s<=96;s++){const f=s/96*TAU, p=scr(m3v(PANEL,[RIM_OUT*Math.cos(f),RIM_OUT*Math.sin(f),0])); s?ctx.lineTo(...p):ctx.moveTo(...p);}
+    ctx.fillStyle='#16181d'; ctx.fill();
+    ctx.beginPath();
+    for(let s=0;s<=96;s++){const f=s/96*TAU, p=scr(m3v(PANEL,[RIM_IN*Math.cos(f),RIM_IN*Math.sin(f),0])); s?ctx.lineTo(...p):ctx.moveTo(...p);}
+    ctx.fillStyle='#050608'; ctx.fill();
+    const Rh=TS/Math.sqrt(3);
+    for(const t of sim.tiles){
+      const R=mul3(PANEL,mul3(rotX(t.ax),rotY(t.ay))), c=m3v(PANEL,[t.x,t.y,0]);
+      ctx.beginPath();
+      for(let k=0;k<6;k++){const a=(30+60*k)*D2R, l=m3v(R,[Rh*Math.cos(a),Rh*Math.sin(a),TH/2]), p=scr([c[0]+l[0],c[1]+l[1],c[2]+l[2]]); k?ctx.lineTo(...p):ctx.moveTo(...p);}
+      ctx.closePath();
+      const Nw=m3v(R,[0,0,1]), V=norm([c[0]-CAM[0],c[1]-CAM[1],c[2]-CAM[2]]), dn=V[0]*Nw[0]+V[1]*Nw[1]+V[2]*Nw[2];
+      let col=[0.03,0.032,0.04];
+      if(dn<0&&t.seam<0.5){
+        const r=[V[0]-2*dn*Nw[0],V[1]-2*dn*Nw[1],V[2]-2*dn*Nw[2]];
+        const hz=r[1]-HORIZON, th=Math.sqrt(Math.max(0,2*(1-(r[0]*SUN[0]+r[1]*SUN[1]+r[2]*SUN[2]))));
+        const k=smooth(0,0.4,hz), sky=hz>0?[0.11,0.16,0.29].map((x,i)=>mix(x,[0.04,0.09,0.19][i],k)):[0.02,0.03,0.05];
+        const band=Math.abs(hz)<0.012?0.6:0;
+        const fl=Math.exp(-th*th/0.0012)*t.sg*6+t.glint*3, warm=t.m[0], dim=t.m[2];
+        col=sky.map((x,i)=>x*(1-0.5*dim)+band*[1,0.6,0.3][i]*(1-0.7*dim)+fl*[1,mix(0.8,0.6,warm),mix(0.6,0.3,warm)][i]);
+        col=col.map(x=>aces(x*2.2));
+      }
+      ctx.fillStyle=`rgb(${col.map(x=>Math.round(Math.min(1,x)*255)).join(',')})`; ctx.fill();
+    }
+    const g=sim.g;
+    if(g.core>0.01){const cw=project(VP,coreWorld(sim)),x=cw[0]*w,y=(1-cw[1])*h,m=Math.min(w,h);
+      ctx.globalCompositeOperation='lighter';
+      const gr=ctx.createRadialGradient(x,y,0,x,y,m*0.4);
+      gr.addColorStop(0,`rgba(255,240,220,${0.95*g.core})`);gr.addColorStop(0.06,`rgba(255,170,90,${0.55*g.core})`);
+      gr.addColorStop(0.35,`rgba(255,235,210,${0.10*g.core})`);gr.addColorStop(1,'rgba(255,235,210,0)');
+      ctx.fillStyle=gr;ctx.fillRect(0,0,w,h);
+      ctx.globalCompositeOperation='source-over';}
+  }
+}
+
+/* =====================================================================
+   BEACON INSTANCE: sim + renderer + scheduler
+   ===================================================================== */
+class Beacon{
+  constructor(host,opts={}){
+    this.host=host; this.opts=opts;
+    this.canvas=document.createElement('canvas'); host.appendChild(this.canvas);
+    this.sim=new Sim();
+    try{ if(Q.get('nogl')) throw 0; this.r=new GLRenderer(this.canvas,opts.preserve); this.kind='webgl2'; }
+    catch(e){ if(e&&e.message) console.warn('WebGL2 unavailable, using canvas 2D', e.message);
+      this.canvas.remove(); this.canvas=document.createElement('canvas'); host.appendChild(this.canvas);
+      this.r=new C2DRenderer(this.canvas); this.kind='2d'; }
+    this.last=0; this.lastDraw=0; this.running=false; this.frozen=false;
+  }
+  size(){const r=this.host.getBoundingClientRect();
+    this.cssW=Math.max(1,Math.round(r.width)); this.cssH=Math.max(1,Math.round(r.height));
+    let dpr=Math.min(window.devicePixelRatio||1,2);
+    // embedded: always at least 2x, so the fine bevels and hairlines do not sparkle on a 1x screen,
+    // but keep the canvas at or under 1700 px on a side
+    if(this.opts.embed) dpr=Math.min(Math.max(window.devicePixelRatio||1,2), 1700/Math.max(this.cssW,this.cssH));
+    this.r.resize(Math.round(this.cssW*dpr),Math.round(this.cssH*dpr));}
+  draw(){this.size(); this.r.render(this.sim,this.cssW,this.cssH);}
+  /* fast-forward the simulation synchronously so the first frame is representative */
+  warm(states,secs,fromStates,switchAt){
+    const s=this.sim;
+    s.setZones(fromStates||states);
+    for(let i=0;i<Math.round(secs*60);i++){
+      if(switchAt!=null && Math.abs(s.t-switchAt)<1/120) s.setZones(states);
+      s.step(1/60);
+    }
+    if(switchAt==null) s.setZones(states);
+  }
+  start(){ if(this.running) return; this.running=true; this.last=performance.now(); const loop=now=>{
+      if(!this.running) return; requestAnimationFrame(loop);
+      if(this.frozen) return;
+      const fps=this.sim.desiredFps();
+      if(now-this.lastDraw < 1000/fps - 2) return;
+      const dt=Math.min(0.1,(now-this.last)/1000);
+      this.last=now; this.lastDraw=now;
+      if(this.onTick) this.onTick(dt);
+      this.sim.step(dt); this.draw();
+    }; requestAnimationFrame(loop);}
+}
+
+/* representative static frames: [warm-up seconds, states before, switch time] */
+function warmPlan(state){
+  if(Q.get('at')) return {from:Q.get('from')||'working',at:1.0,secs:1+(+Q.get('at'))};
+  switch(state){
+    case 'asking': return {from:'idle',at:1.0,secs:4.4};
+    case 'done': return {from:'working',at:1.0,secs:2.05};
+    case 'confused': return {from:'idle',at:1.0,secs:2.0};
+    case 'working': return {from:'working',at:null,secs:6.5};
+    case 'idle': return {from:'idle',at:null,secs:8.5};
+    default: return {from:'resting',at:null,secs:8};
+  }
+}
+function sessionStates(n,primary){
+  if(n===3) return [primary==='asking'?'working':primary,'asking','idle'];
+  if(n===5) return [primary==='asking'?'working':primary,'idle','asking','done','working'];
+  return [primary];
+}
+
+/* =====================================================================
+   EMBED MODE (?embed=1)
+   The Beacon desktop app shows this page in a transparent, click-through window
+   and drives it through window.beacon:
+     setFleet([{key, state, folder}, ...])   one slice per open session, [] = resting
+     setAim(dx, dy)                           unit vector toward the middle of the screen (CSS axes, y down)
+     setPaused(flag)                          stop / resume all drawing
+     info()                                   state, frame rate and where the object and each session sit
+   ===================================================================== */
+const EMBED = Q.get('embed')==='1';
+const REST_KEY = '\u0000resting';          // the single zone shown when no session is open
+const SESSION_STATES = ['working','asking','idle','done','confused'];
+const STATE_RANK = {asking:5, confused:4, working:3, done:2, idle:1};   // docs/STATE_RULES.md: the highest state wins
+// The first setFleet skips the entrances: each zone is given this age (seconds in its state), so the look is
+// the settled one. asking 3.4 s is the hero frame (full hold); done and resting are past their palette fades.
+const SNAP_AGE = {working:4, asking:3.4, idle:4, done:7, confused:4, resting:9};
+const SNAP_RUN = 4;
+// Embed frame rates. A working session can run for hours: 30 fps, as in Ferro and the concept's
+// "60 / 30 / 12 / 4 / 2" note (the demo keeps 60). A question past its hold (20-24 s) is steady too.
+const WORKING_FPS = EMBED ? 30 : 60, ASK_HOLD_T = 24, ASK_HOLD_FPS = 30, STEADY_AFTER = 1.5;                         // seconds of simulation run silently so every mirror has come to rest
+
+function setupEmbed(){
+  // only the object: take the mock desktop, control bar and grid sheet out of the page entirely
+  const obj=document.getElementById('obj');
+  document.body.appendChild(obj);
+  for(const id of ['bar','desk','sheet']){ const el=document.getElementById(id); if(el) el.remove(); }
+
+  const b=new Beacon(obj,{embed:true});
+  window.__beacon=b;                        // the concept's own handle, kept for debugging
+  let firstFleet=true, paused=false, sleeping=false, lost=false, mirrored=false;
+  let fleetKeys=[];                         // keys of the sessions shown, in display order (zone k = session k)
+  let timer=0, raf=0, lastStep=performance.now();
+
+  /* host list -> sim zones; bad entries are skipped, duplicate keys keep the first */
+  function zonesFor(list){
+    const seen=new Set(), out=[];
+    for(const s of list){
+      if(!s || typeof s!=='object') continue;
+      const key=String(s.key), state=SESSION_STATES.includes(s.state)?s.state:null;
+      if(!state || seen.has(key)) continue;
+      seen.add(key); out.push({key,state});
+    }
+    return out;
+  }
+  /* a fresh simulation that already shows the settled look of each zone */
+  function snapTo(zones){
+    const s=new Sim();
+    s.setKeyedZones(zones);
+    s.layout(true);                          // slices at their final widths, no sliding in
+    for(const z of s.zones) z.T=s.t+SNAP_RUN-SNAP_AGE[z.state];
+    for(let i=0;i<SNAP_RUN*60;i++) s.step(1/60);
+    b.sim=s;
+  }
+  /* nothing left that changes the picture: done and resting after their fades, every mirror at rest */
+  function isStill(){
+    const s=b.sim;
+    if(s.g.core>0.003 || s.maxSpeed()>1e-3) return false;
+    if(s.zones.length>1 && Math.abs(angDiff(ASK_DIR,s.dir))>1e-3) return false;   // slices still turning to a new aim
+    return s.zones.every(z=>{const age=s.t-z.T; return (z.state==='done'&&age>6)||(z.state==='resting'&&age>8);});
+  }
+
+  /* Frame scheduling. The sim picks a rate per state (60/30/12/4/2 fps). At 60 fps we draw on every
+     animation frame. Below that a timer waits until the next frame is almost due and only then asks for
+     one animation frame, so a 30 or 12 fps state does not wake the page 60 times a second. Once the picture
+     is still, nothing runs at all until the host calls again. */
+  function schedule(){
+    clearTimeout(timer); cancelAnimationFrame(raf); timer=0; raf=0;
+    if(paused||lost) return;                // lost: nothing can be drawn; the restore handler wakes it
+    sleeping=isStill();
+    if(sleeping) return;
+    const fps=b.sim.desiredFps();
+    if(fps>=50) raf=requestAnimationFrame(()=>tick(fps));
+    else timer=setTimeout(()=>{ timer=0; raf=requestAnimationFrame(()=>tick(fps)); },
+                          Math.max(0, 1000/fps-(performance.now()-lastStep)-8));
+  }
+  function tick(fps){
+    raf=0;
+    const now=performance.now();
+    // on a 120 Hz display, animation frames come twice as often as a 60 fps state needs
+    if(fps && now-lastStep < 1000/fps-2){ raf=requestAnimationFrame(()=>tick(fps)); return; }
+    // keep sim time on real time even at 2-4 fps (the 0.1 s cap alone would slow those states down),
+    // but never jump more than one slow frame
+    const maxDt=Math.max(0.1, 1.5/b.sim.desiredFps());
+    const dt=Math.min(maxDt,(now-lastStep)/1000); lastStep=now;
+    b.sim.step(dt);
+    if(!lost) b.draw();
+    schedule();
+  }
+  function wake(){
+    if(paused) return;
+    if(sleeping || (!timer && !raf)) lastStep=performance.now()-1000/60;   // no time jump after a sleep
+    schedule();
+  }
+
+  function setFleet(list){
+    if(!Array.isArray(list)) return false;
+    const sessions=zonesFor(list);
+    fleetKeys=sessions.map(z=>z.key);
+    const zones=sessions.length?sessions:[{key:REST_KEY,state:'resting'}];
+    if(firstFleet){ firstFleet=false; snapTo(zones); if(!paused&&!lost) b.draw(); }
+    else b.sim.setKeyedZones(zones);
+    wake();
+    return true;
+  }
+
+  /* The instrument faces up-left as designed. When the middle of the screen is to the right, it is drawn as
+     its mirror image so it faces up-right; the dead band around 0 stops it flipping back and forth.
+     The rest of the aim turns the asking slice (and so its convergence) toward the middle of the screen. */
+  function setAim(dx,dy){
+    dx=+dx; dy=+dy;
+    if(!isFinite(dx)||!isFinite(dy)||Math.hypot(dx,dy)<1e-6) return false;
+    if(dx>0.15) mirrored=true; else if(dx<-0.15) mirrored=false;
+    obj.classList.toggle('mirror',mirrored);
+    const lx=mirrored?-dx:dx;               // the aim as seen inside the (possibly mirrored) drawing
+    ASK_DIR=Math.atan2(-dy,lx);             // panel angles have y up
+    wake();
+    return true;
+  }
+
+  function setPaused(flag){
+    paused=!!flag;
+    if(paused){ clearTimeout(timer); cancelAnimationFrame(raf); timer=0; raf=0; return; }
+    lastStep=performance.now();
+    if(!lost) b.draw();
+    schedule();
+  }
+
+  function info(){
+    const s=b.sim, W=b.cssW, H=b.cssH, VP=viewProj(W,H);
+    s.layout(false); s.stepLayout(0); s.assign();   // map mirrors to sessions now, even right after a setFleet
+    const toCss=p=>{const q=project(VP,p); const x=q[0]*W; return [mirrored?W-x:x,(1-q[1])*H];};
+    const boxOf=pts=>{let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
+      for(const [x,y] of pts){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);}
+      const r=v=>Math.round(v*10)/10; return {x:r(x0),y:r(y0),w:r(x1-x0),h:r(y1-y0)};};
+    // the solid object: the rim's outer edge, front lip and back
+    const rim=[];
+    for(let i=0;i<72;i++){const a=i/72*TAU; for(const z of [3,-12]) rim.push(toCss(m3v(PANEL,[RIM_OUT*Math.cos(a),RIM_OUT*Math.sin(a),z])));}
+    const object=boxOf(rim);
+    // one rect per session: the mirrors that belong to its slice
+    let hits=[];
+    if(fleetKeys.length===1) hits=[{key:fleetKeys[0],...object}];
+    else if(fleetKeys.length>1){
+      const half=TS/2;
+      hits=fleetKeys.map((key,k)=>{
+        const pts=[];
+        for(const t of s.tiles){ if(t.zone!==k) continue;
+          for(const [ox,oy] of [[-half,-half],[half,-half],[-half,half],[half,half]]) pts.push(toCss(m3v(PANEL,[t.x+ox,t.y+oy,0])));}
+        return pts.length?{key,...boxOf(pts)}:{key,x:0,y:0,w:0,h:0};
+      });
+    }
+    let state='resting', rank=0;
+    for(const z of s.zones){const r=STATE_RANK[z.state]||0; if(r>rank){rank=r; state=z.state;}}
+    const out={state, fps:(paused||sleeping||lost)?0:s.desiredFps(), size:{w:W,h:H}, object, hits};
+    if(lost) out.lost=true;                 // the app gives up on the scene if this lasts
+    return out;
+  }
+
+  // the window can be resized at any time (Size menu): redraw at the new size straight away
+  addEventListener('resize',()=>{ if(!paused&&!lost) b.draw(); wake(); });
+  // a GPU reset or sleep can take the WebGL context away; rebuild the renderer when it comes back
+  b.canvas.addEventListener('webglcontextlost',e=>{ e.preventDefault(); lost=true; });
+  b.canvas.addEventListener('webglcontextrestored',()=>{
+    try{ b.r=new GLRenderer(b.canvas); lost=false; if(!paused) b.draw(); wake(); }
+    catch(err){ console.warn('could not restore WebGL', err&&err.message); }
+  });
+
+  // until the host's first call, show the closed instrument
+  snapTo([{key:REST_KEY,state:'resting'}]);
+  b.draw();
+  schedule();
+  window.beacon={ready:true, setFleet, setAim, setPaused, info};
+}
+
+/* =====================================================================
+   PAGE WIRING
+   ===================================================================== */
+const P={state:STATES.includes(Q.get('state'))?Q.get('state'):null, sessions:[1,3,5].includes(+Q.get('sessions'))?+Q.get('sessions'):1,
+  bg:['dark','light','busy'].includes(Q.get('bg'))?Q.get('bg'):'dark', stat:Q.get('static')==='1', grid:Q.get('grid')==='1',
+  demo:Q.get('demo')==='1', big:Q.get('big')==='1'};
+const body=document.body, desk=document.getElementById('desk'), obj=document.getElementById('obj');
+
+function warmBeacon(b,state,sessions){
+  const plan=warmPlan(state);
+  const target=sessionStates(sessions,state);
+  const from=plan.at==null?target:sessionStates(sessions,plan.from);
+  b.warm(target,plan.secs,from,plan.at);
+}
+
+if(EMBED){
+  setupEmbed();
+} else if(P.grid){
+  body.classList.add('grid');
+  const cells=document.getElementById('cells'); const beacons=[];
+  STATES.forEach(s=>{
+    const c=document.createElement('div'); c.className='cell';
+    const host=document.createElement('div'); host.style.cssText='position:absolute;left:50%;top:45%;transform:translate(-50%,-50%)';
+    c.appendChild(host);
+    const lab=document.createElement('div'); lab.className='lab'; lab.innerHTML=`<b>${LABEL[s]}</b><span>${DESC[s]}</span>`; c.appendChild(lab);
+    cells.appendChild(c);
+    beacons.push({s,c,host});
+  });
+  const fit=()=>beacons.forEach(o=>{const r=o.c.getBoundingClientRect();const m=Math.floor(Math.min(r.width,r.height-30));o.host.style.width=o.host.style.height=m+'px';});
+  fit();
+  beacons.forEach(o=>{const b=new Beacon(o.host,{preserve:true}); warmBeacon(b,o.s,1); b.draw(); o.b=b; if(!P.stat) b.start();});
+  addEventListener('resize',()=>{fit();beacons.forEach(o=>o.b.draw());});
+} else {
+  desk.dataset.bg=P.bg;
+  if(P.stat||P.demo) body.classList.add('bare');
+  if(P.stat) body.classList.add('static');
+  if(P.demo){ body.classList.add('demo'); desk.dataset.bg='dark'; }
+  if(P.demo||P.big) body.classList.add('centered');
+  if(P.big&&!P.demo){ body.classList.add('demo'); }
+  const fitObj=()=>{ if(P.demo||P.big){const r=desk.getBoundingClientRect();const m=Math.floor(Math.min(r.width,r.height));
+      const s=P.big?m:Math.min(420,m); obj.style.width=obj.style.height=s+'px';} };
+  fitObj();
+  const beacon=new Beacon(obj,{preserve:P.stat});
+  let state=P.state||(P.demo?'working':'working'), sessions=P.sessions;
+  window.__beacon=beacon;
+
+  // initial frame: fast-forward so nothing ever shows blank
+  warmBeacon(beacon,state,sessions);
+  beacon.draw();
+
+  const setState=s=>{state=s; beacon.sim.setZones(sessionStates(sessions,s)); sync(); if(beacon.frozen){warmFresh();}};
+  const setSessions=n=>{sessions=n; beacon.sim.setZones(sessionStates(n,state)); sync(); if(beacon.frozen){warmFresh();}};
+  const warmFresh=()=>{beacon.sim=new Sim(); warmBeacon(beacon,state,sessions); beacon.draw();};
+
+  if(P.demo){
+    const seq=[['working',5],['asking',7],['done',4],['idle',4],['confused',4],['resting',3]];
+    let k=0, acc=0;
+    if(P.state){k=Math.max(0,seq.findIndex(x=>x[0]===P.state));}
+    beacon.sim.setZones([seq[k][0]]);
+    beacon.onTick=dt=>{acc+=dt; if(acc>=seq[k][1]){acc=0;k=(k+1)%seq.length;beacon.sim.setZones([seq[k][0]]);}};
+    if(!P.stat) beacon.start();
+  } else if(P.stat){
+    beacon.frozen=true;
+  } else {
+    beacon.start();
+  }
+
+  // controls
+  const segS=document.getElementById('segState'), segN=document.getElementById('segSess'), segB=document.getElementById('segBg');
+  STATES.forEach((s,i)=>{const b=document.createElement('button');b.textContent=LABEL[s];b.dataset.v=s;if(s==='asking')b.className='ask';
+    b.title=`${DESC[s]} (key ${i+1})`;b.onclick=()=>setState(s);segS.appendChild(b);});
+  [1,3,5].forEach(n=>{const b=document.createElement('button');b.textContent=n;b.dataset.v=n;b.onclick=()=>setSessions(n);segN.appendChild(b);});
+  [['dark','Dark'],['light','Document'],['busy','Wallpaper']].forEach(([v,l])=>{const b=document.createElement('button');b.textContent=l;b.dataset.v=v;
+    b.onclick=()=>{desk.dataset.bg=v;P.bg=v;sync();};segB.appendChild(b);});
+  function sync(){
+    segS.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===state));
+    segN.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.v===sessions));
+    segB.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===desk.dataset.bg));
+  }
+  sync();
+  addEventListener('keydown',e=>{const i=+e.key; if(i>=1&&i<=6) setState(STATES[i-1]);});
+  addEventListener('resize',()=>{fitObj(); beacon.draw();});
+  if(Q.get('bench')){ // dev only: time sim+render per frame at the current size
+    const gl=beacon.r.gl, px=new Uint8Array(4); const t0=performance.now();
+    for(let i=0;i<120;i++){beacon.sim.step(1/60); beacon.draw(); if(gl) gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);}
+    const ms=(performance.now()-t0)/120;
+    const t1=performance.now(); for(let i=0;i<120;i++) beacon.sim.step(1/60); const simMs=(performance.now()-t1)/120;
+    document.body.setAttribute('data-bench',ms.toFixed(2)+'ms total, sim '+simMs.toFixed(2)+'ms '+beacon.kind+' '+beacon.r.w+'x'+beacon.r.h);
+  }
+}
+</script>
+</body>
+</html>

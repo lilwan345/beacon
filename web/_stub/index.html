@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beacon stub scene</title>
+<!--
+  A stand-in for a Beacon web scene. It implements the page contract
+  (README "Web scenes") with plain shapes, so the host and its tests can be
+  checked without the real Ferro or Heliostat pages:
+
+    a dark bar (the "vessel") sits near the bottom of a 420 x 420 design box,
+    one dot per session sits on it, coloured by state; an asking session
+    grows an amber column that leans toward setAim's direction.
+
+  ?embed=1  transparent page, only the object is drawn (what Beacon loads)
+  no query  a dark backdrop and a demo that cycles the states
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #15171c; }
+  html.embed, html.embed body { background: transparent; }
+  canvas { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const EMBED = new URLSearchParams(location.search).get("embed") === "1";
+if (EMBED) document.documentElement.classList.add("embed");
+
+const DESIGN = 420;                       // design size in CSS px
+const MAX_SESSIONS = 6;
+const BAR = { x: 90, y: 360, w: 240, h: 34 };   // the "vessel", design px
+const COLUMN_H = 210;                     // asking column height, design px
+// state -> [r, g, b] (0..1), dot radius, frames per second once settled
+const LOOK = {
+  working:  [[0.82, 0.88, 1.00], 13, 30],
+  asking:   [[1.00, 0.62, 0.25], 15, 30],
+  idle:     [[0.45, 0.50, 0.60], 10, 0],
+  done:     [[0.92, 0.94, 0.98], 13, 0],
+  confused: [[0.75, 0.25, 0.22], 12, 0],
+};
+
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl2", { premultipliedAlpha: true, alpha: true, antialias: false });
+
+// ----- one full-screen triangle; the fragment shader draws every shape
+const VS = `#version 300 es
+in vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform vec2 uRes;            // backing store size in device px
+uniform float uK;             // device px per design px
+uniform float uT;             // seconds, for the working spin
+uniform int uN;
+uniform vec4 uBar;            // x, y, w, h in design px
+uniform float uBarA;          // bar opacity (dims while resting)
+uniform vec3 uCol[${MAX_SESSIONS}];
+uniform vec4 uDot[${MAX_SESSIONS}];   // x, y, radius, alpha
+uniform vec4 uStem[${MAX_SESSIONS}];  // height, lean dx, lean dy, spin (working)
+out vec4 o;
+
+float box(vec2 p, vec2 c, vec2 h, float r) { vec2 d = abs(p - c) - h + r; return length(max(d, 0.0)) - r; }
+float seg(vec2 p, vec2 a, vec2 b) { vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+vec4 over(vec4 dst, vec3 rgb, float a) { return vec4(rgb * a, a) + dst * (1.0 - a); }  // premultiplied "over"
+
+void main() {
+  float k = uK;
+  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / k;
+  float aa = 1.0 / k;
+  vec4 c = vec4(0.0);
+  // a soft contact shadow under the bar
+  float sh = box(p, vec2(uBar.x + uBar.z * 0.5, uBar.y + uBar.w + 4.0), vec2(uBar.z * 0.55, 6.0), 6.0);
+  c = over(c, vec3(0.0), 0.35 * uBarA * (1.0 - smoothstep(-6.0, 10.0, sh)));
+  // the bar
+  float b = box(p, uBar.xy + uBar.zw * 0.5, uBar.zw * 0.5, 8.0);
+  c = over(c, mix(vec3(0.10, 0.11, 0.13), vec3(0.20, 0.21, 0.24), clamp((uBar.y + uBar.w - p.y) / uBar.w, 0.0, 1.0)),
+           uBarA * (1.0 - smoothstep(-aa, aa, b)));
+  for (int i = 0; i < ${MAX_SESSIONS}; i++) {
+    if (i >= uN) break;
+    vec4 d = uDot[i]; vec4 s = uStem[i]; vec3 col = uCol[i];
+    // the asking column with a glow
+    if (s.x > 0.5) {
+      vec2 top = d.xy + vec2(s.y, s.z) * s.x;
+      float dc = seg(p, d.xy, top);
+      c = over(c, col, d.w * 0.35 * exp(-dc * dc / 260.0));
+      c = over(c, col, d.w * (1.0 - smoothstep(4.0 - aa, 4.0 + aa, dc)));
+      float tip = length(p - top);
+      c = over(c, col, d.w * (1.0 - smoothstep(9.0 - aa, 9.0 + aa, tip)));
+    }
+    // the dot, with a spinning notch while working
+    float r = length(p - d.xy);
+    float a = d.w * (1.0 - smoothstep(d.z - aa, d.z + aa, r));
+    if (s.w > 0.5) {
+      float ang = atan(p.y - d.y, p.x - d.x) - uT * 2.0;
+      a *= 0.55 + 0.45 * smoothstep(0.2, 0.9, cos(ang));
+    }
+    c = over(c, col, a);
+  }
+  o = c;
+}`;
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+let prog = null, U = {};
+if (gl) {
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  for (const n of ["uRes", "uK", "uT", "uN", "uBar", "uBarA", "uCol", "uDot", "uStem"]) U[n] = gl.getUniformLocation(prog, n);
+}
+
+// ----- size: backing store = CSS size x max(dpr, 2), at most about 1700 px a side
+let cssW = DESIGN;
+function resize() {
+  cssW = Math.min(innerWidth, innerHeight) || DESIGN;
+  const k = Math.min(Math.max(devicePixelRatio || 1, 2), 1700 / cssW);
+  canvas.width = Math.round(innerWidth * k);
+  canvas.height = Math.round(innerHeight * k);
+  draw();
+}
+
+// ----- state
+let fleet = [];        // [{key, state, folder}]
+let shown = [];        // animated copies: {key, state, x, col, r, a, h, alive}
+let aim = [-0.7, -0.7];
+let paused = false;
+let snapped = false;   // the first setFleet snaps
+let last = performance.now();
+let timer = 0;
+
+function slotX(i, n) { return BAR.x + BAR.w * (i + 1) / (n + 1); }
+
+function overall() {
+  if (!fleet.length) return "resting";
+  const order = ["asking", "confused", "working", "done", "idle"];
+  for (const s of order) if (fleet.some(f => f.state === s)) return s;
+  return "idle";
+}
+
+function setFleet(list) {
+  fleet = (Array.isArray(list) ? list : []).slice(0, MAX_SESSIONS)
+    .filter(f => f && LOOK[f.state]).map(f => ({ key: String(f.key), state: f.state, folder: String(f.folder || "") }));
+  const keys = new Set(fleet.map(f => f.key));
+  for (const s of shown) if (!keys.has(s.key)) s.alive = false;
+  fleet.forEach((f, i) => {
+    let s = shown.find(q => q.key === f.key && q.alive);
+    const [col, r] = LOOK[f.state];
+    if (!s) {
+      s = { key: f.key, x: slotX(i, fleet.length), col: col.slice(), r, a: 0, h: 0, alive: true };
+      shown.push(s);
+    }
+    s.state = f.state; s.alive = true; s.tx = slotX(i, fleet.length);
+  });
+  if (!snapped) {                         // first call: the settled look, no entrances
+    snapped = true;
+    for (const s of shown) settle(s, true);
+    shown = shown.filter(s => s.alive);
+  }
+  kick();
+}
+
+function target(s) {
+  const [col, r] = LOOK[s.state] || LOOK.idle;
+  return { col, r, a: s.alive ? 1 : 0, h: s.alive && s.state === "asking" ? COLUMN_H : 0 };
+}
+function settle(s, all) {
+  const t = target(s);
+  s.col = t.col.slice(); s.r = t.r; s.a = t.a; s.h = t.h; if (all) s.x = s.tx;
+}
+
+// ----- frame loop, throttled by state: 60 while anything moves, then the
+// state's own rate (0 = stopped until the next call)
+function step(dt) {
+  let moving = false;
+  const e = 1 - Math.exp(-dt * 5);
+  for (const s of shown) {
+    const t = target(s);
+    for (let j = 0; j < 3; j++) s.col[j] += (t.col[j] - s.col[j]) * e;
+    s.r += (t.r - s.r) * e; s.a += (t.a - s.a) * e; s.x += (s.tx - s.x) * e;
+    s.h += (t.h - s.h) * Math.min(1, dt * 2.5);         // the column climbs
+    if (Math.abs(s.a - t.a) > 0.004 || Math.abs(s.h - t.h) > 0.5 || Math.abs(s.x - s.tx) > 0.05
+        || Math.abs(s.r - t.r) > 0.02) moving = true;
+    else settle(s, false);
+  }
+  shown = shown.filter(s => s.alive || s.a > 0.004);
+  return moving;
+}
+function rate(moving) {
+  if (paused) return 0;
+  if (moving) return 60;
+  let fps = 0;
+  for (const s of shown) fps = Math.max(fps, (LOOK[s.state] || LOOK.idle)[2]);
+  return fps;
+}
+let fpsNow = 0;
+function loop() {
+  timer = 0;
+  if (paused) { fpsNow = 0; return; }
+  const now = performance.now();
+  const moving = step(Math.min(0.05, (now - last) / 1000));
+  last = now;
+  draw();
+  fpsNow = rate(moving);
+  if (fpsNow > 0) timer = setTimeout(() => requestAnimationFrame(loop), 1000 / fpsNow - 4);
+}
+function kick() {
+  if (paused || timer) return;
+  last = performance.now();
+  timer = requestAnimationFrame(loop);
+}
+
+function draw() {
+  if (!gl) return;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const n = Math.min(shown.length, MAX_SESSIONS);
+  // the shader works in design px: device px per CSS px x CSS px per design px
+  gl.uniform2f(U.uRes, canvas.width, canvas.height);
+  gl.uniform1f(U.uK, canvas.width / innerWidth * cssW / DESIGN);
+  gl.uniform1f(U.uT, performance.now() / 1000);
+  gl.uniform1i(U.uN, n);
+  gl.uniform4f(U.uBar, BAR.x, BAR.y, BAR.w, BAR.h);
+  gl.uniform1f(U.uBarA, fleet.length ? 1.0 : 0.45);
+  const col = new Float32Array(MAX_SESSIONS * 3), dot = new Float32Array(MAX_SESSIONS * 4), stem = new Float32Array(MAX_SESSIONS * 4);
+  for (let i = 0; i < n; i++) {
+    const s = shown[i];
+    col.set(s.col, i * 3);
+    dot.set([s.x, BAR.y + 2, s.r, s.a], i * 4);
+    const len = Math.hypot(aim[0], aim[1] - 2.2) || 1;   // mostly up, leaning toward aim
+    stem.set([s.h, aim[0] / len, (aim[1] - 2.2) / len, s.state === "working" ? 1 : 0], i * 4);
+  }
+  gl.uniform3fv(U.uCol, col);
+  gl.uniform4fv(U.uDot, dot);
+  gl.uniform4fv(U.uStem, stem);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ----- the contract
+function info() {
+  const sc = cssW / DESIGN;
+  const R = (x, y, w, h) => ({ x: x * sc, y: y * sc, w: w * sc, h: h * sc });
+  let top = BAR.y - 18;
+  for (const s of shown) if (s.alive && s.h > 1) top = Math.min(top, BAR.y - s.h - 10);
+  const object = R(BAR.x, top, BAR.w, BAR.y + BAR.h - top);
+  const live = shown.filter(s => s.alive);
+  const hits = live.map(s => {
+    const half = BAR.w / (live.length + 1) / 2;       // half the spacing: hits never overlap
+    const t = s.h > 1 ? BAR.y - s.h - 10 : BAR.y - 18;
+    return Object.assign({ key: s.key }, R(s.x - half, t, half * 2, BAR.y + BAR.h - t));
+  });
+  return { state: overall(), fps: fpsNow, size: { w: Math.round(cssW), h: Math.round(cssW) }, object, hits };
+}
+
+window.addEventListener("resize", resize);
+resize();
+
+window.beacon = {
+  ready: !!gl,
+  setFleet,
+  setAim(dx, dy) { const l = Math.hypot(dx, dy) || 1; aim = [dx / l, dy / l]; draw(); },
+  setPaused(flag) {
+    paused = !!flag;
+    if (paused) { if (timer) { clearTimeout(timer); cancelAnimationFrame(timer); } timer = 0; fpsNow = 0; }
+    else { draw(); kick(); }
+  },
+  info,
+};
+
+// Opened by hand: a dark backdrop and a demo that cycles the states.
+if (!EMBED) {
+  const demo = ["working", "asking", "idle", "done", "confused"];
+  let i = 0;
+  setFleet([]);
+  setInterval(() => {
+    const st = demo[i++ % demo.length];
+    setFleet([{ key: "a", state: "idle", folder: "one" }, { key: "b", state: st, folder: "two" }, { key: "c", state: "working", folder: "three" }]);
+  }, 3000);
+}
+</script>
+</body>
+</html>
