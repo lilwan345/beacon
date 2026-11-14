@@ -28,13 +28,14 @@ that shows a state's representative frame.
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from math import sin, cos, exp, sqrt, floor, ceil, pi, radians
 from typing import Optional
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QRect
+from PySide6.QtCore import Qt, QPoint, QPointF, QRectF, QRect
 from PySide6.QtGui import (
     QPainter, QColor, QLinearGradient, QRadialGradient, QImage, QPolygonF,
-    QPainterPath, QPen, QRegion, QPixmap,
+    QPainterPath, QPen, QRegion, QPixmap, QGuiApplication, QTransform,
 )
 
 import beacon as B
@@ -57,7 +58,9 @@ ZS = 22.0                     # depth of the (abstract) light source behind a do
 HEAL_S = 1.0                  # the pale trace under a door after asking ends
 SINK_DELAY = 0.35             # a leaving door puts its light out for this long, then sinks
 RISE_DELAY = 0.25             # a new door waits this long (the slab widens), then rises
-MOTE_A = 0.35                 # peak alpha of a dust mote (the settled shimmer)
+MOTE_A = 0.15                 # peak alpha of a dust mote (the settled shimmer)
+MOTE_R = 1.2                  # a mote is a soft dot this wide (pt), so a sub-pixel
+                              # drift never flips a device pixel by its full contrast
 LATCH0, LATCH1 = 0.12, 0.30   # the leaf stays latched for LATCH0 s of A.t_ask (light first)
 NEAR = 8.0                    # pointer this close to the slab freezes the layout
 WALL_REST = 0.55              # wall brightness while resting
@@ -200,6 +203,13 @@ class Door:
         self.T = seed * 31.7          # shadow clock: runs only while working
         self.M = 0.0                  # mote clock: runs only while asking
         self.motes = _motes(seed)
+        self.mote_clip = None         # (key, path): the motes' clip over a cached door
+
+    def __getstate__(self) -> dict:
+        # copies (tools snapshot rows) leave the cached clip path behind
+        st = self.__dict__.copy()
+        st["mote_clip"] = None
+        return st
 
     @property
     def inert(self) -> bool:
@@ -394,7 +404,7 @@ class DoorRow:
         if forced is not None:
             sessions = [{"_key": FORCED, "project": "", "effective_state": forced}]
         else:
-            sessions = door_sessions(lens.fleet, [d.id for d in self.doors if d.live])
+            sessions = self._sessions(lens)
         if not sessions:
             self._rest()
         else:
@@ -435,6 +445,17 @@ class DoorRow:
             for d in self.doors:
                 d.dim = 0.38 if self.asking_any and d.state != "asking" else 1.0
         return before != [(d.id, d.state, d.live, d.rest) for d in self.doors]
+
+    def _sessions(self, lens: "B.Lens") -> list:
+        """The sessions that get a door. With two or more sessions they are
+        exactly the lens's live markers, so a door click (resolved through
+        Lens.click_session and the lens's markers) always finds its session,
+        even with more than five sessions or right after a scene switch."""
+        marks = lens.row.marks
+        keys = {k for k, m in marks.items() if m.live}
+        if keys:
+            return [r for r in lens.fleet if r["_key"] in keys]
+        return door_sessions(lens.fleet, [d.id for d in self.doors if d.live])
 
     def _rest(self) -> None:
         """No session: one door stays (the live one nearest the slab centre)
@@ -490,6 +511,8 @@ class DoorRow:
             self.wl = _ease(self.wl, self.wl_t, 3, h, 1e-3)
             if not self.frozen:
                 self.sw, self.sw_v = _spring(self.sw, self.sw_v, self.sw_t, 60, 0.9, h)
+                if self.sw > WIN_W:           # the overshoot never leaves the window
+                    self.sw, self.sw_v = WIN_W, min(0.0, self.sw_v)
             for d in self.doors:
                 d.step(h, self, lens.A)
             count = len(self.doors)
@@ -608,8 +631,16 @@ _pool_imgs: dict = {}
 
 def _draw_pool(p: QPainter, d: Door, k: float, a: float, r: float) -> None:
     """The pool of light on the floor lip: a horizontal profile (with the
-    shadows) times a depth falloff, in a lip-sized layer (DestinationIn)."""
-    pw, ph = ceil(2 * r * k) + 2, ceil(LIP * k) + 2
+    shadows) times a depth falloff, in a lip-sized layer (DestinationIn).
+    The layer is built on the device pixel grid, under the painter's own
+    transform (mirror included), and blitted 1:1, so a pool looks the same
+    drawn live, into a cached layer, or mirrored."""
+    dev = p.device()
+    dpr = dev.devicePixelRatioF() if dev is not None else 1.0
+    t = p.worldTransform() * QTransform.fromScale(dpr, dpr)
+    box = t.mapRect(QRectF(d.x - r, FY, 2 * r, LIP))
+    X0, Y0 = floor(box.left()), floor(box.top())
+    pw, ph = max(1, ceil(box.right()) - X0), max(1, ceil(box.bottom()) - Y0)
     img = _pool_imgs.get((pw, ph))
     if img is None:
         if len(_pool_imgs) > 16:
@@ -618,7 +649,8 @@ def _draw_pool(p: QPainter, d: Door, k: float, a: float, r: float) -> None:
     img.fill(0)
     q = QPainter(img)
     q.setRenderHint(QPainter.Antialiasing, True)
-    q.scale(k, k)
+    q.setWorldTransform(t * QTransform.fromTranslate(-X0, -Y0))
+    q.translate(d.x - r, FY)
     g = QLinearGradient(0, 0, 2 * r, 0)
     half = d.w / 2
     for i in range(17):
@@ -630,8 +662,10 @@ def _draw_pool(p: QPainter, d: Door, k: float, a: float, r: float) -> None:
     q.fillRect(QRectF(0, 0, 2 * r, LIP), _lin(0, 0, 0, LIP, (
         (0, _col(BLACK, 1)), (0.45, _col(BLACK, .55)), (1, _col(BLACK, .22)))))
     q.end()
-    p.drawImage(QRectF(d.x - r, FY, (pw - 2) / k, (ph - 2) / k), img,
-                QRectF(0, 0, pw - 2, ph - 2))
+    p.save()
+    p.resetTransform()
+    p.drawImage(QRectF(X0 / dpr, Y0 / dpr, pw / dpr, ph / dpr), img)
+    p.restore()
 
 
 def _draw_motes(p: QPainter, d: Door, G: Leaf) -> None:
@@ -643,10 +677,9 @@ def _draw_motes(p: QPainter, d: Door, G: Leaf) -> None:
     s, w = G.s, d.w
     latch_x = G.L if s > 0 else G.R
     mw = w * 0.62
+    box = QRectF(G.L + 0.8 if s > 0 else G.R - 0.8 - mw, G.top + 4, mw, d.dh - 6)
     p.save()
-    p.setClipRect(QRectF(G.L + 0.8 if s > 0 else G.R - 0.8 - mw, G.top + 4, mw, d.dh - 6),
-                  Qt.IntersectClip)
-    colour = QColor(*MOTE)
+    p.setClipRect(box, Qt.IntersectClip)
     M = d.M
     for u, v, f, p1, p2, p3 in d.motes:
         mx = latch_x + s * (1.5 + 0.55 * u * w) + 1.6 * sin(0.11 * f * M + p1)
@@ -655,9 +688,17 @@ def _draw_motes(p: QPainter, d: Door, G: Leaf) -> None:
         ma = settle * MOTE_A * (0.5 + 0.5 * sin(0.19 * f * M + p3))
         if ma < 0.02:
             continue
-        colour.setAlphaF(_clamp(d.warm * ma))
-        p.setBrush(colour)
-        p.drawEllipse(QPointF(mx, my), 0.42, 0.42)
+        # a mote fades out as it nears the box's edge, so the clip never cuts it
+        edge = min(mx - box.left(), box.right() - mx, my - box.top(), box.bottom() - my)
+        a = _clamp(d.warm * ma) * smooth(0.0, MOTE_R, edge)
+        if a < 0.004:
+            continue
+        g = QRadialGradient(mx, my, MOTE_R)
+        g.setColorAt(0, _col(MOTE, a))
+        g.setColorAt(0.45, _col(MOTE, a * 0.6))
+        g.setColorAt(1, _col(MOTE, 0))
+        p.setBrush(g)
+        p.drawEllipse(QPointF(mx, my), MOTE_R, MOTE_R)
     p.restore()
 
 
@@ -706,6 +747,7 @@ def draw_door(p: QPainter, d: Door, row: DoorRow, k: float, hovered: bool,
     if d.state == "confused" and d.t_in < 0.55:
         flick = 1.0 if hash1(floor(d.t_in * 24) + 9 * d.seed) > 0.45 else 0.2
     line_a = _clamp(max(d.line * d.dim * flick * (1 + 0.35 * d.flash), 0.85 * d.heal))
+    line_a *= 1 - warm * fill_a               # asking: the lit doorway is the threshold light
     line_c = _mix(COOL, HOT, warm)
     x0, x1 = L + GAP, R - GAP
     if line_a > 0.003:
@@ -874,6 +916,7 @@ def _draw_edges(p: QPainter, sw: float, wl: float) -> None:
 
 
 _GRAIN: list = []
+_grain_pix: dict = {}                 # device pixel ratio -> the tile as a pixmap
 
 
 def _grain_tile() -> QImage:
@@ -904,43 +947,66 @@ def _draw_grain(p: QPainter, slab: QRectF) -> None:
     dpr = dev.devicePixelRatioF() if dev is not None else 1.0
     p.resetTransform()
     p.setClipRect(rect, Qt.IntersectClip)
-    tile = QPixmap.fromImage(_grain_tile())
-    tile.setDevicePixelRatio(dpr)
+    tile = _grain_pix.get(dpr)
+    if tile is None:
+        if len(_grain_pix) > 4:
+            _grain_pix.clear()
+        tile = _grain_pix[dpr] = QPixmap.fromImage(_grain_tile())
+        tile.setDevicePixelRatio(dpr)
     t = 64 / dpr
     x0, y0 = floor(rect.x() / t) * t, floor(rect.y() / t) * t
     p.drawTiledPixmap(QRectF(x0, y0, rect.right() - x0 + t, rect.bottom() - y0 + t), tile)
     p.restore()
 
 
-# ---- caching: the wall and every door that is not moving are drawn once
-_cache: dict = {}
+# ---- caching: the wall and every door that is not moving are drawn once.
+# One layer per slot (the wall, or one door seed), replaced when its key
+# changes, and at most CACHE_MAX slots kept, least recently used dropped first.
+CACHE_MAX = 2 * MAX_DOORS + 2
+_cache: "OrderedDict" = OrderedDict()
 
 
-def _layer(key: tuple, x0: float, x1: float, k: float, build) -> tuple:
-    """(image, x0) of a full-height strip x0 .. x1 (pt) drawn at k device px
-    per pt, built once per key. x0 is snapped to the device pixel grid so a
-    blit is 1:1."""
-    hit = _cache.get(key)
-    if hit is None:
-        if len(_cache) > 64:
-            _cache.clear()
-        x0 = floor(x0 * k) / k
-        img = QImage(max(1, ceil((x1 - x0) * k)), ceil(SH * k), QImage.Format_ARGB32_Premultiplied)
-        img.fill(0)
-        q = QPainter(img)
-        q.setRenderHint(QPainter.Antialiasing, True)
-        q.setPen(Qt.NoPen)
-        q.scale(k, k)
-        q.translate(-x0, 0)
-        build(q)
-        q.end()
-        hit = _cache[key] = (img, x0)
-    return hit
+def _layer(slot, key: tuple, x0: float, x1: float, k: float, build,
+           mirrored: bool = False) -> tuple:
+    """(image, x0, mirrored) of a full-height strip x0 .. x1 (pt) drawn at k
+    device px per pt. x0 is snapped to the device pixel grid so a blit is
+    1:1. Mirrored (docked left), the strip is built under the same mirror the
+    window draws with, so a cached door looks exactly like a live one."""
+    hit = _cache.get(slot)
+    if hit is not None and hit[0] == key:
+        _cache.move_to_end(slot)
+        return hit[1]
+    if mirrored:                              # the strip in unmirrored window pt
+        x0, x1 = WIN_W - x1, WIN_W - x0
+    x0 = floor(x0 * k) / k
+    img = QImage(max(1, ceil((x1 - x0) * k)), ceil(SH * k), QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    q = QPainter(img)
+    q.setRenderHint(QPainter.Antialiasing, True)
+    q.setPen(Qt.NoPen)
+    q.scale(k, k)
+    q.translate(-x0, 0)
+    if mirrored:
+        q.translate(WIN_W, 0)
+        q.scale(-1, 1)
+    build(q)
+    q.end()
+    _cache[slot] = (key, (img, x0, mirrored))
+    _cache.move_to_end(slot)
+    while len(_cache) > CACHE_MAX:
+        _cache.popitem(last=False)
+    return img, x0, mirrored
 
 
 def _blit(p: QPainter, hit: tuple, k: float) -> None:
-    img, x0 = hit
+    img, x0, mirrored = hit
+    if mirrored:                              # undo the window's mirror: the layer has it
+        p.save()
+        p.translate(WIN_W, 0)
+        p.scale(-1, 1)
     p.drawImage(QRectF(x0, 0, img.width() / k, img.height() / k), img)
+    if mirrored:
+        p.restore()
 
 
 def _door_key(d: Door, row: DoorRow, k: float, hovered: bool) -> tuple:
@@ -988,8 +1054,8 @@ def render_doorway(p: QPainter, row: DoorRow, hover_key: Optional[str] = None,
     cache = _on_grid(p, k)
     # 1-2. wall and floor lip: cached once the slab width and the wall have settled
     if cache and sw == row.sw_t and wl == row.wl_t:
-        _blit(p, _layer(("wall", k, sw, wl), sl, WIN_W, k,
-                        lambda q: _draw_wall(q, sw, wl)), k)
+        _blit(p, _layer("wall", (k, sw, wl, mirrored), sl, WIN_W, k,
+                        lambda q: _draw_wall(q, sw, wl), mirrored), k)
     else:
         _draw_wall(p, sw, wl)
     # 3. doors, the asking ones last (a swung-out leaf is never covered)
@@ -997,10 +1063,13 @@ def render_doorway(p: QPainter, row: DoorRow, hover_key: Optional[str] = None,
     still = cache and sw == row.sw_t
     for d in order:
         hovered = d.id == hover_key and not d.inert
-        if still and d.settled(row) and d.rise == 1.0:
-            hit = _layer(("door",) + _door_key(d, row, k, hovered),
+        # a working door's shadows drift on the shadow clock, so it is
+        # always drawn live (its key would not change while they move)
+        if still and d.settled(row) and d.rise == 1.0 and d.shadow <= 0.002:
+            hit = _layer(("door", d.seed), _door_key(d, row, k, hovered) + (mirrored,),
                          max(sl, d.x - d.w / 2 - 60), min(WIN_W, d.x + d.w / 2 + 60), k,
-                         lambda q, d=d: _draw_door_clipped(q, d, row, k, hovered, slab))
+                         lambda q, d=d: _draw_door_clipped(q, d, row, k, hovered, slab),
+                         mirrored)
             _blit(p, hit, k)
             if d.state == "asking":
                 _draw_motes_over(p, d, row)
@@ -1022,14 +1091,17 @@ def _draw_motes_over(p: QPainter, d: Door, row: DoorRow) -> None:
     """The motes of a cached asking door, kept off the leaf and its edge
     (they are drawn after the door, but belong behind the leaf)."""
     G = Leaf(d, row.ex)
-    behind = QPainterPath()
-    behind.addRect(QRectF(G.L, G.top, d.w, d.dh))
-    leaf = QPainterPath()
-    leaf.addPolygon(_poly(G.outer))
-    leaf.addPolygon(_poly(G.edge))
-    leaf.setFillRule(Qt.WindingFill)
+    key = (d.theta, d.crack, d.ajar, d.press, d.x, d.w, d.dh, d.hinge, row.ex)
+    if d.mote_clip is None or d.mote_clip[0] != key:   # the door is still: build once
+        behind = QPainterPath()
+        behind.addRect(QRectF(G.L, G.top, d.w, d.dh))
+        leaf = QPainterPath()
+        leaf.addPolygon(_poly(G.outer))
+        leaf.addPolygon(_poly(G.edge))
+        leaf.setFillRule(Qt.WindingFill)
+        d.mote_clip = (key, behind.subtracted(leaf.simplified()))
     p.save()
-    p.setClipPath(behind.subtracted(leaf.simplified()), Qt.IntersectClip)
+    p.setClipPath(d.mote_clip[1], Qt.IntersectClip)
     _draw_motes(p, d, G)
     p.restore()
 
@@ -1158,7 +1230,7 @@ class DoorwayScene(B.Scene):
 
     def mask_rect(self) -> QRectF:
         """The click mask in window pt: the slab, rounded out to whole pt."""
-        x0 = floor(WIN_W - max(self.row.sw, self.row.mask_w))
+        x0 = max(0, floor(WIN_W - max(self.row.sw, self.row.mask_w)))
         r = QRectF(x0, 0, WIN_W - x0, SH)
         if self.mirrored:
             r = QRectF(0, 0, WIN_W - x0, SH)
@@ -1201,10 +1273,16 @@ class DoorwayScene(B.Scene):
         except (KeyError, TypeError, ValueError):
             return None
         self.edge = "left" if d.get("edge") == "left" else "right"
+        try:                                  # back on the screen it was saved on
+            scr = QGuiApplication.screenAt(QPoint(int(d["x"]) + w // 2, y + h // 2))
+            if scr is not None:
+                g = scr.availableGeometry()
+        except (KeyError, TypeError, ValueError):
+            pass
         return self._x_for(g, w), y
 
     def position_record(self, x: int, y: int) -> dict:
-        return {"doorway": {"edge": self.edge, "y": y}}
+        return {"doorway": {"edge": self.edge, "x": x, "y": y}}
 
     # ----- state
     def sync(self, lens: "B.Lens", forced: Optional[str] = None, snap: bool = False) -> bool:

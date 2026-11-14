@@ -122,18 +122,54 @@ def test_idle_resting_and_confused_are_pixel_still(qapp):
         assert _render_row(s.row) == first, (st, n)
 
 
-def test_held_asking_only_the_motes_move(qapp):
+def _worst_change(a, b):
+    return max(abs(_lum(a[i + 2], a[i + 1], a[i]) - _lum(b[i + 2], b[i + 1], b[i]))
+               for i in range(0, len(a), 4))
+
+
+@pytest.mark.parametrize("n", [1, 3, 5])
+def test_held_asking_only_the_motes_move(qapp, n):
     """SPEC §19.2: held asking frames 1.3 s apart differ by under 6 levels at
-    1x and under 12 at 2x, and something does move (the motes)."""
+    1x and under 12 at 2x, at every hold time of a sweep (the worst one is
+    asserted, not one lucky sample), and something does move (the motes)."""
     import copy
-    for k, limit in ((1.0, 6), (2.0, 12)):
-        s = D.held_sim("asking", 1, sim=10.0)
-        a = _render_row(copy.deepcopy(s.row), k)[2]
-        s.run(1.3)
-        b = _render_row(s.row, k)[2]
-        worst = max(abs(_lum(a[i + 2], a[i + 1], a[i]) - _lum(b[i + 2], b[i + 1], b[i]))
-                    for i in range(0, len(a), 4))
-        assert 0 < worst < limit, (k, worst)
+    worst = {1.0: 0.0, 2.0: 0.0}
+    s = D.held_sim("asking", n, sim=4.0, quiet_others=True)
+    t = 4.0
+    for hold in (4.0, 10.0, 22.0, 45.0, 90.0):
+        s.run(hold - t)
+        t = hold
+        later = copy.deepcopy(s)
+        later.run(1.3)
+        for k in worst:
+            change = _worst_change(_render_row(s.row, k)[2], _render_row(later.row, k)[2])
+            worst[k] = max(worst[k], change)
+    assert 0 < worst[1.0] < 6, worst
+    assert 0 < worst[2.0] < 12, worst
+
+
+def test_held_working_shadows_drift(qapp):
+    """A held working door keeps moving (the shadows), on the cached window
+    path too: frames 0.5 s apart differ inside dirty_rect and nowhere else."""
+    import copy
+    s = D.held_sim("working", 1, sim=8.0)
+    rect = D.dirty_rect(s.row, s.lens)
+    assert rect is not None
+    changed_inside = changed_outside = 0
+    a = _render_row(copy.deepcopy(s.row))
+    for _ in range(6):
+        s.run(0.5)
+        b = _render_row(s.row)
+        w = a[0]
+        for i in range(0, len(a[2]), 4):
+            if a[2][i:i + 4] != b[2][i:i + 4]:
+                x, y = (i // 4) % w + 0.5, (i // 4) // w + 0.5
+                if rect.contains(x, y):
+                    changed_inside += 1
+                else:
+                    changed_outside += 1
+        a = b
+    assert changed_inside > 0 and changed_outside == 0
 
 
 @pytest.mark.parametrize("mirrored", [False, True])
@@ -386,13 +422,82 @@ def test_doorway_positions_dock_to_an_edge(qapp):
     assert scene.default_position(g, w, h) == (1512 - 160, 25 + 957 - 86 - 104)
     assert scene.drop(300, 400, g, 1, w, h) == (0, 400) and scene.edge == "left"
     assert scene.mask_rect().x() == 0
-    assert scene.position_record(0, 400) == {"doorway": {"edge": "left", "y": 400}}
+    assert scene.position_record(0, 400) == {"doorway": {"edge": "left", "x": 0, "y": 400}}
     assert scene.drop(1300, 2000, g, 1, w, h) == (1352, 25 + 957 - 104)
     fresh = D.DoorwayScene()
     assert fresh.restore_position({"x": 5, "y": 6, "v": 2, "doorway": {"edge": "left", "y": 300}},
                                   g, w, h) == (0, 300)
     assert fresh.mirrored
+    off_screen = {"doorway": {"edge": "right", "x": -99999, "y": 300}}   # that screen is gone
+    assert fresh.restore_position(off_screen, g, w, h) == (1352, 300)
     assert fresh.resized((1352, 500), 1.0, 2.0, (160, 104), (320, 208)) == (1352, 396)
+
+
+def test_doors_follow_the_lens_markers_with_many_sessions(qapp):
+    """With six or more sessions the doors are exactly the lens's markers,
+    also right after a scene switch, so every door click finds its session."""
+    fleet = [{"_key": k, "project": k, "effective_state": "idle", "ts": float(i)}
+             for i, k in enumerate("abcdefg")]
+    s = D.Sim(fleet[:2])
+    s.run(1.0)
+    s.set(fleet)
+    s.run(3.0)
+    lens = s.lens
+    marks = sorted(k for k, m in lens.row.marks.items() if m.live)
+    fresh = D.DoorwayScene()                               # a scene switch: a new DoorRow
+    fresh.sync(lens, None, snap=True)
+    for row in (s.row, fresh.row):
+        doors = [d.id for d in row.live_doors()]
+        assert sorted(doors) == marks and len(doors) == 5
+        scene = D.DoorwayScene()
+        scene.row = row
+        for d in row.live_doors():
+            kind, key = scene.press_target(d.x, 50, lens)
+            rec = lens.click_session(kind, key)
+            assert rec is not None and rec["_key"] == d.id
+
+
+def test_slab_width_never_overshoots_the_window(qapp):
+    seen = []
+    s = D.Sim(D.demo_fleet("idle", 4))
+    s.run(1.0)
+    s.set(D.demo_fleet("idle", 5))
+    s.run(2.0, each=lambda sim: seen.append(sim.row.sw))
+    assert max(seen) <= D.WIN_W and seen[-1] == D.WIN_W
+    scene = D.DoorwayScene()
+    scene.row = s.row
+    assert scene.mask_rect().x() >= 0
+
+
+def test_layer_cache_stays_small(qapp):
+    """One layer per door and one for the wall, at most CACHE_MAX in all,
+    however many states pass."""
+    import random
+    rnd = random.Random(3)
+    for _ in range(40):
+        row = D.held_row(rnd.choice(B.STATES), rnd.randint(1, 5), sim=3.0)
+        _render_row(row, rnd.choice((1.0, 2.0)), hover=rnd.choice((None, "c")))
+        assert len(D._cache) <= D.CACHE_MAX
+
+
+@pytest.mark.parametrize("st", ["idle", "done", "asking", "confused"])
+def test_cached_mirrored_doors_match_live_drawing(qapp, st, monkeypatch):
+    """Docked left, a cached (settled) door looks like the same door drawn
+    live, so nothing steps when a door settles."""
+    row = D.held_row(st, 3, sim=6.0)
+    for k in (1.0, 2.0):
+        cached = _render_row(row, k, mirrored=True)[2]
+        with monkeypatch.context() as m:
+            m.setattr(D, "_on_grid", lambda p, k: False)
+            live = _render_row(row, k, mirrored=True)[2]
+        assert max(abs(x - y) for x, y in zip(cached, live)) <= 2, (st, k)
+
+
+def test_a_broken_scene_falls_back_to_the_lens(qapp, monkeypatch):
+    monkeypatch.setitem(B.SCENES, "broken", ("Broken", "no_such_scene_module:Nope"))
+    assert isinstance(B.make_scene("broken"), B.LensScene)
+    for bad in (["doorway"], {}, None, 3):
+        assert B.scene_from_prefs({"scene": bad}) == "lens"
 
 
 # ------------------------------------------------------------------- widget

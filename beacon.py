@@ -2533,18 +2533,23 @@ DEFAULT_SCENE = "lens"
 
 
 def make_scene(name: str) -> Scene:
-    """A fresh scene object by name (unknown names give the lens)."""
+    """A fresh scene object by name. Unknown names, and a scene whose file
+    is missing or fails to import, give the lens (Beacon must always start)."""
     title, where = SCENES.get(name, SCENES[DEFAULT_SCENE])
     if where is None:
         return LensScene()
     module, cls = where.split(":")
-    return getattr(__import__(module), cls)()
+    try:
+        return getattr(__import__(module), cls)()
+    except Exception as e:                    # noqa: BLE001 - any import failure
+        log.warning("Beacon: scene %r failed to load (%r); using the lens", name, e)
+        return LensScene()
 
 
 def scene_from_prefs(prefs: dict) -> str:
     """The remembered scene, or the lens if none (or an unknown one) is saved."""
     name = prefs.get("scene", DEFAULT_SCENE)
-    return name if name in SCENES else DEFAULT_SCENE
+    return name if isinstance(name, str) and name in SCENES else DEFAULT_SCENE
 
 
 SCENE_FADE_OUT_S = 0.15       # switching scene: fade the window out...
@@ -2562,12 +2567,12 @@ class Beacon(QWidget):
         self.sounds = ensure_sounds()
         self.prefs, changed = migrate_prefs(load_prefs())
         self.sound_mode = self.prefs.get("sound", DEFAULT_SOUND)
-        if self.sound_mode not in SOUND_MODES:
+        if not isinstance(self.sound_mode, str) or self.sound_mode not in SOUND_MODES:
             self.sound_mode = DEFAULT_SOUND
         if changed:
             save_prefs(self.prefs)
         self.size_name = self.prefs.get("size", DEFAULT_SIZE)
-        if self.size_name not in SIZES:
+        if not isinstance(self.size_name, str) or self.size_name not in SIZES:
             self.size_name = DEFAULT_SIZE
         self.zoom = SIZES[self.size_name][1]
 
@@ -2584,6 +2589,9 @@ class Beacon(QWidget):
 
         self.scene_name = scene_from_prefs(self.prefs)
         self.scene = make_scene(self.scene_name)
+        if self.scene.name != self.scene_name:    # it failed to load: remember the lens
+            self.scene_name = self.prefs["scene"] = self.scene.name
+            save_prefs(self.prefs)
         self.scene.sync(self.lens, None, snap=True)
         self._mask_key = None
         self._apply_zoom()
@@ -2660,8 +2668,8 @@ class Beacon(QWidget):
 
     def _swap_scene(self, name: str):
         """The instant part of a scene switch (the window is faded out)."""
-        self.scene_name = name
         self.scene = make_scene(name)
+        self.scene_name = name = self.scene.name  # the lens, if that scene failed to load
         self.scene.sync(self.lens, self._shown_forced, snap=True)
         self._hover_pending, self._hover_id, self._hover_a, self._hover_v = None, None, 0.0, 0.0
         self.label.hide()
