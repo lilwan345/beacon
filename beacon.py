@@ -135,6 +135,8 @@ _PRIORITY = {"asking": 3, "confused": 2.5, "working": 2, "done": 1.5,
 # write gives a new inode.
 _record_cache: dict = {}      # session file path -> (signature, record or None)
 _tail_cache: dict = {}        # transcript path   -> (signature, (last_msg_ts, interrupted))
+_tail_lines: dict = {}        # transcript path -> (signature, the tail's lines)
+_answered: dict = {}          # session key -> id of the waiting call whose result was seen
 
 
 def _signature(st: os.stat_result) -> tuple:
@@ -246,6 +248,7 @@ def _transcript_tail(path: str, st: os.stat_result) -> tuple:
             lines = f.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
         lines = []
+    _tail_lines[path] = (sig, lines)
     found_msg = False
     for line in reversed(lines):                     # newest first
         try:
@@ -263,6 +266,22 @@ def _transcript_tail(path: str, st: os.stat_result) -> tuple:
     result = (last_msg, last_user, interrupted)
     _tail_cache[path] = (sig, result)
     return result
+
+
+def _has_tool_result(path: str, st: os.stat_result, tool_id: str) -> bool:
+    """True if the end of the transcript holds the result of this tool call:
+    the one thing that proves the call that was waiting for you got its
+    answer. Other user-type lines (results of other calls, notices from
+    background agents) say nothing about it."""
+    if not tool_id:
+        return False
+    _transcript_tail(path, st)                       # reads the tail if it changed
+    cached = _tail_lines.get(path)
+    if not cached or cached[0] != _signature(st):
+        return False
+    marks = ('"tool_use_id":"%s"' % tool_id, '"tool_use_id": "%s"' % tool_id)
+    return any('"type":"user"' in line.replace('"type": "user"', '"type":"user"')
+               and (marks[0] in line or marks[1] in line) for line in cached[1])
 
 
 # ----- is the session's Claude Code process still running?
@@ -356,6 +375,19 @@ class _CommandWatch:
 _commands = _CommandWatch()
 
 
+def _approval_may_show(ask: Optional[dict], rec: dict) -> bool:
+    """May a newly started Bash command be read as "you approved the prompt"?
+
+    Only when the thing waiting is a Bash permission prompt and no subagent
+    is running. A question to you is never answered by a command starting,
+    and a background agent's command would look exactly like an approved one.
+    Files that don't say what is waiting (older hooks) keep the old reading.
+    """
+    if ask is None:
+        return True
+    return str(ask.get("tool") or "") == "Bash" and not rec.get("agents")
+
+
 def _effective_state(rec: dict, now: float) -> Optional[str]:
     """What one session file means right now, or None if it is not live."""
     state, ts = rec["state"], rec["ts"]
@@ -380,6 +412,22 @@ def _effective_state(rec: dict, now: float) -> Optional[str]:
     # prompt opens, so they never count as an answer.
     answered = last_user is not None and last_user > ts + ANSWER_GRACE_SEC
     interrupted = interrupted and answered           # Esc pressed after this event
+    # When the hook says WHICH call is waiting, only that call's own result
+    # (or Esc) is an answer. Without this, anything a background agent or a
+    # neighbouring tool call writes would end the question before you saw it.
+    ask = rec.get("ask") if isinstance(rec.get("ask"), dict) else None
+    ask_id = str(ask.get("id") or "") if ask else ""
+    if state == "asking" and ask_id:
+        key = str(rec.get("_key") or rec.get("session") or "")
+        got_result = _answered.get(key) == ask_id    # seen once: it stays answered
+        if not got_result and rec["transcript"]:
+            try:
+                got_result = _has_tool_result(rec["transcript"], os.stat(rec["transcript"]), ask_id)
+            except OSError:
+                pass
+            if got_result:                           # the result will scroll out of the tail
+                _answered[key] = ask_id
+        answered = got_result or interrupted
     # Two kinds of "recent": any write at all keeps the session alive, but only
     # a real message (or an event) counts as work. Claude Code also appends
     # bookkeeping lines to an open, waiting session.
@@ -397,7 +445,7 @@ def _effective_state(rec: dict, now: float) -> Optional[str]:
                 # Nothing proves the session is still open: give it no longer
                 # than any other quiet session.
                 return "asking" if now - last_activity <= stale_after else None
-            if _commands.started_after(pid, ts):
+            if _approval_may_show(ask, rec) and _commands.started_after(pid, ts):
                 return "working"                     # approved: the command runs
             return "asking"                          # still waiting for you
         state = "working"                            # answered: judge it as work
@@ -427,6 +475,11 @@ def _effective_states(now: float) -> Iterator[tuple]:
     for path in list(_tail_cache):                   # forget transcripts no file names
         if path not in in_use:
             del _tail_cache[path]
+            _tail_lines.pop(path, None)
+    keys = {rec["_key"] for rec in records}
+    for key in list(_answered):                      # forget sessions that have gone
+        if key not in keys:
+            del _answered[key]
     for rec in records:
         eff = _effective_state(rec, now)
         if eff is not None:
@@ -544,7 +597,7 @@ def focus_session(rec: dict) -> bool:
     tty = (rec.get("tty") or "").strip()
     try:
         if term == "vscode":
-            wrote = _write_focus_request({"cwd": cwd, "ppids": rec.get("ppids", ""),
+            wrote = _write_focus_request({"cwd": (rec.get("start_cwd") or cwd), "ppids": rec.get("ppids", ""),
                                           "session": str(rec.get("session", "")),
                                           "ts": time.time()})
             if app_id:

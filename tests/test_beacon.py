@@ -78,6 +78,8 @@ def sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "SESSIONS_DIR", d)
     monkeypatch.setattr(B, "_record_cache", {})
     monkeypatch.setattr(B, "_tail_cache", {})
+    monkeypatch.setattr(B, "_tail_lines", {})
+    monkeypatch.setattr(B, "_answered", {})
     monkeypatch.setattr(B, "_commands", FakeCommands())   # no real `ps` in tests
 
     def write(name, state, age=0.0, transcript=None, transcript_age=0.0, **extra):
@@ -1110,3 +1112,239 @@ def test_install_defers_to_existing_session_hooks(tmp_path, monkeypatch, capsys)
     installer.main()
     assert json.loads(settings.read_text()) == other
     assert "Nothing changed" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# A question stays open until THAT call is answered (November 2026).
+# Before this, any tool call wrote "working" over "asking", and any user-type
+# transcript line counted as an answer, so a background agent, or another
+# tool of the same turn, switched the lens off before the question was seen.
+def _result(tool_id, age):
+    """A transcript line holding the result of one tool call."""
+    return {"type": "user", "timestamp": _iso(time.time() - age),
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tool_id, "content": "ok"}]}}
+
+
+def _file(name="a"):
+    return json.loads((B.SESSIONS_DIR / f"{name}.json").read_text())
+
+
+QUESTION = {"session_id": "a", "hook_event_name": "PreToolUse",
+            "tool_name": "AskUserQuestion", "tool_use_id": "toolu_Q"}
+
+
+def test_question_survives_other_tool_calls_and_background_agents(sessions):
+    hook.handle(QUESTION, B.SESSIONS_DIR)
+    first = _file()
+    assert first["state"] == "asking" and first["ask"] == {
+        "id": "toolu_Q", "tool": "AskUserQuestion", "agent": ""}
+    for ev in ({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_use_id": "toolu_X", "agent_id": "agent-1"},
+               {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_use_id": "toolu_X", "agent_id": "agent-1"},
+               {"hook_event_name": "SubagentStart", "agent_id": "agent-2"},
+               {"hook_event_name": "SubagentStop", "agent_id": "agent-2"},
+               {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_use_id": "toolu_Y"},
+               {"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_use_id": "toolu_Y"},
+               {"hook_event_name": "PostToolUseFailure", "tool_name": "Read", "tool_use_id": "toolu_Z"}):
+        hook.handle({"session_id": "a", **ev}, B.SESSIONS_DIR)
+        rec = _file()
+        assert rec["state"] == "asking", ev
+        assert rec["ts"] == first["ts"] and rec["event"] == "PreToolUse"   # nothing re-arms or rings
+        assert rec["ask"]["id"] == "toolu_Q"
+    assert B.detect_state() == "asking"
+    hook.handle({"session_id": "a", "hook_event_name": "PostToolUse",
+                 "tool_name": "AskUserQuestion", "tool_use_id": "toolu_Q"}, B.SESSIONS_DIR)
+    rec = _file()
+    assert rec["state"] == "working" and "ask" not in rec
+
+
+@pytest.mark.parametrize("event, ends", [
+    ({"hook_event_name": "UserPromptSubmit"}, True),
+    ({"hook_event_name": "Stop"}, True),
+    ({"hook_event_name": "StopFailure"}, True),
+    ({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion"}, True),    # no id: same tool
+    ({"hook_event_name": "PostToolUse", "tool_name": "Bash"}, False),
+    ({"hook_event_name": "SubagentStop", "agent_id": "agent-1"}, False),
+    ({"hook_event_name": "PreCompact"}, False),
+])
+def test_what_ends_the_main_sessions_question(sessions, event, ends):
+    hook.handle(QUESTION, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", **event}, B.SESSIONS_DIR)
+    assert (_file()["state"] != "asking") is ends
+
+
+def test_a_subagents_prompt_outlives_the_main_turn_and_ends_with_the_subagent(sessions):
+    hook.handle({"session_id": "a", "hook_event_name": "SubagentStart", "agent_id": "agent-1"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_use_id": "toolu_B", "agent_id": "agent-1"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                 "agent_id": "agent-1"}, B.SESSIONS_DIR)
+    rec = _file()
+    assert rec["state"] == "asking"
+    assert rec["ask"] == {"id": "toolu_B", "tool": "Bash", "agent": "agent-1"}   # id from its PreToolUse
+    hook.handle({"session_id": "a", "hook_event_name": "Stop"}, B.SESSIONS_DIR)          # the main turn ends
+    assert _file()["state"] == "asking"
+    hook.handle({"session_id": "a", "hook_event_name": "SubagentStop", "agent_id": "agent-1"}, B.SESSIONS_DIR)
+    assert _file()["state"] == "working"
+
+
+def test_the_same_prompt_announced_twice_keeps_its_first_time(sessions):
+    hook.handle({"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_use_id": "toolu_B"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "PermissionRequest", "tool_name": "Bash"}, B.SESSIONS_DIR)
+    first = _file()
+    time.sleep(0.01)
+    hook.handle({"session_id": "a", "hook_event_name": "Notification",
+                 "notification_type": "permission_prompt"}, B.SESSIONS_DIR)
+    again = _file()
+    assert again["ts"] == first["ts"] and again["event"] == "PermissionRequest"
+    assert again["ask"] == {"id": "toolu_B", "tool": "Bash", "agent": ""}
+
+
+def test_only_the_waiting_calls_own_result_answers_it(sessions):
+    ask = {"id": "toolu_Q", "tool": "AskUserQuestion", "agent": ""}
+    noise = [_msg("assistant", 40), _result("toolu_OTHER", 2), _msg("user", 1, "a notice")]
+    sessions("a", "asking", age=30, transcript=noise, event="PreToolUse", ask=ask)
+    assert B.detect_state() == "asking"                  # other lines are not an answer
+    sessions("a", "asking", age=30, transcript=noise + [_result("toolu_Q", 0.5)],
+             event="PreToolUse", ask=ask)
+    assert B.detect_state() == "working"                 # its own result is
+
+
+def test_esc_still_ends_a_question_that_names_its_call(sessions):
+    ask = {"id": "toolu_Q", "tool": "AskUserQuestion", "agent": ""}
+    sessions("a", "asking", age=30, transcript=[_msg("assistant", 40), _msg("user", 1, INTERRUPT)],
+             event="PreToolUse", ask=ask)
+    assert B.detect_state() == "idle"
+
+
+def test_a_file_that_does_not_name_the_call_keeps_the_old_rule(sessions):
+    sessions("a", "asking", age=30, transcript=[_msg("assistant", 40), _result("toolu_ANY", 1)],
+             event="PermissionRequest")
+    assert B.detect_state() == "working"
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({}, "working"),                                                    # older file: old reading
+    ({"ask": {"id": "", "tool": "Bash", "agent": ""}}, "working"),      # a Bash prompt, nothing else running
+    ({"ask": {"id": "", "tool": "Bash", "agent": ""}, "agents": ["agent-1"]}, "asking"),
+    ({"ask": {"id": "t", "tool": "AskUserQuestion", "agent": ""}}, "asking"),
+    ({"ask": {"id": "t", "tool": "Edit", "agent": ""}}, "asking"),
+])
+def test_a_new_command_reads_as_approval_only_for_a_bash_prompt_with_no_agents(sessions, extra, expected):
+    sessions("a", "asking", age=5, event="PermissionRequest", pid=os.getpid(), **extra)
+    B._commands.running.add((os.getpid(), _file()["ts"]))
+    assert B.detect_state() == expected
+
+
+def test_hook_records_the_terminal_chain_and_the_starting_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(hook, "claude_pid", lambda: os.getpid())
+    monkeypatch.setattr(hook, "ancestors", lambda: [111, os.getpid(), 333])
+    hook.handle({"session_id": "s", "hook_event_name": "SessionStart", "cwd": "/Users/me"}, tmp_path)
+    rec = json.loads((tmp_path / "s.json").read_text())
+    assert rec["ppids"] == f"111,{os.getpid()},333" and rec["start_cwd"] == "/Users/me"
+
+    def boom():
+        raise AssertionError("looked the processes up again")
+    monkeypatch.setattr(hook, "claude_pid", boom)       # a live pid on file is reused
+    monkeypatch.setattr(hook, "ancestors", boom)
+    hook.handle({"session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_use_id": "t1", "cwd": "/Users/me/shop"}, tmp_path)
+    rec = json.loads((tmp_path / "s.json").read_text())
+    assert rec["cwd"] == "/Users/me/shop" and rec["project"] == "shop"
+    assert rec["start_cwd"] == "/Users/me"              # the terminal has not moved
+    assert rec["ppids"] == f"111,{os.getpid()},333" and rec["pid"] == os.getpid()
+
+
+def test_focus_request_carries_the_chain_and_the_starting_folder(tmp_path, monkeypatch):
+    sent = {}
+    monkeypatch.setattr(B, "_write_focus_request", lambda data: sent.update(data) or True)
+    monkeypatch.setattr(B, "_spawn", lambda args: None)
+    B.focus_session({"term": "vscode", "app_id": "com.microsoft.VSCode", "session": "s",
+                     "cwd": "/Users/me/shop", "start_cwd": "/Users/me", "ppids": "111,222"})
+    assert sent["ppids"] == "111,222" and sent["cwd"] == "/Users/me"
+
+
+def test_an_answer_seen_once_stays_an_answer_after_it_scrolls_out_of_the_tail(sessions):
+    ask = {"id": "toolu_Q", "tool": "AskUserQuestion", "agent": ""}
+    sessions("a", "asking", age=30, transcript=[_result("toolu_Q", 2), _msg("assistant", 1)],
+             event="PreToolUse", ask=ask)
+    assert B.detect_state() == "working"
+    # the hook file still says asking (no event fired), and the result is gone from the tail
+    sessions("a", "asking", age=30, transcript=[_msg("assistant", 1)], event="PreToolUse", ask=ask)
+    assert B.detect_state() == "working"
+    # a NEW question in the same session is not answered by the old one
+    sessions("a", "asking", age=0, transcript=[_msg("assistant", 1)], event="PreToolUse",
+             ask={"id": "toolu_Q2", "tool": "AskUserQuestion", "agent": ""})
+    assert B.detect_state() == "asking"
+
+
+def test_saying_no_to_a_prompt_ends_it_at_the_next_event(sessions, tmp_path):
+    """Refusing a prompt fires no event; the refused call's result in the
+    transcript is what tells the hook the question is over."""
+    tr = tmp_path / "t.jsonl"
+    tr.write_text(json.dumps(_msg("assistant", 5)) + "\n")
+    base = {"session_id": "a", "transcript_path": str(tr)}
+    hook.handle({**base, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "toolu_B"}, B.SESSIONS_DIR)
+    hook.handle({**base, "hook_event_name": "PermissionRequest", "tool_name": "Bash"}, B.SESSIONS_DIR)
+    hook.handle({**base, "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_use_id": "toolu_R"}, B.SESSIONS_DIR)
+    assert _file()["state"] == "asking"                      # nothing answered yet
+    with open(tr, "a") as f:
+        f.write(json.dumps(_result("toolu_B", 0)) + "\n")    # you said no
+    hook.handle({**base, "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_use_id": "toolu_R2"}, B.SESSIONS_DIR)
+    rec = _file()
+    assert rec["state"] == "working" and "ask" not in rec
+
+
+def test_a_prompts_notification_never_moves_it_to_another_call(sessions):
+    hook.handle({"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_use_id": "toolu_B"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "PermissionRequest", "tool_name": "Bash"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_use_id": "toolu_OTHER", "agent_id": "agent-1"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "Notification",
+                 "notification_type": "permission_prompt"}, B.SESSIONS_DIR)
+    assert _file()["ask"] == {"id": "toolu_B", "tool": "Bash", "agent": ""}
+    hook.handle({"session_id": "a", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                 "tool_use_id": "toolu_OTHER", "agent_id": "agent-1"}, B.SESSIONS_DIR)
+    assert _file()["state"] == "asking"
+    hook.handle({"session_id": "a", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                 "tool_use_id": "toolu_B"}, B.SESSIONS_DIR)
+    assert _file()["state"] == "working"
+
+
+def test_a_prompt_is_not_paired_with_a_different_tools_call(sessions):
+    hook.handle({"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "Read",
+                 "tool_use_id": "toolu_R"}, B.SESSIONS_DIR)
+    hook.handle({"session_id": "a", "hook_event_name": "PermissionRequest", "tool_name": "Bash"}, B.SESSIONS_DIR)
+    assert _file()["ask"] == {"id": "", "tool": "Bash", "agent": ""}
+    hook.handle({"session_id": "a", "hook_event_name": "PostToolUse", "tool_name": "Read",
+                 "tool_use_id": "toolu_R"}, B.SESSIONS_DIR)
+    assert _file()["state"] == "asking"
+    hook.handle({"session_id": "a", "hook_event_name": "PostToolUse", "tool_name": "Bash"}, B.SESSIONS_DIR)
+    assert _file()["state"] == "working"
+
+
+def test_events_arriving_at_the_same_moment_do_not_undo_a_question(tmp_path):
+    """Real processes, started together: a question and the plain tool calls
+    of the same turn. Whatever order they land in, the question stays."""
+    import subprocess, sys as _sys
+    script = str(Path(hook.__file__))
+    runner = ("import sys, json, pathlib, importlib.util as u;"
+              "s = u.spec_from_file_location('h', sys.argv[1]); h = u.module_from_spec(s);"
+              "s.loader.exec_module(h); h.process_info = lambda prev, fresh: (0, '');"
+              "h.handle(json.loads(sys.argv[3]), pathlib.Path(sys.argv[2]))")
+    for round_no in range(6):
+        d = tmp_path / f"r{round_no}"
+        d.mkdir()
+        events = [{"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+                   "tool_use_id": "toolu_Q"}]
+        events += [{"session_id": "a", "hook_event_name": "PreToolUse", "tool_name": "Read",
+                    "tool_use_id": f"toolu_{i}"} for i in range(5)]
+        procs = [subprocess.Popen([_sys.executable, "-c", runner, script, str(d), json.dumps(ev)])
+                 for ev in events]
+        assert all(p.wait(timeout=20) == 0 for p in procs)
+        rec = json.loads((d / "a.json").read_text())
+        assert rec["state"] == "asking" and rec["ask"]["id"] == "toolu_Q", round_no
