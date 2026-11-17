@@ -278,6 +278,9 @@ class WebScene(B.Scene):
     snap_bottom = False                       # a drop near the bottom edge sits on it
     floor_below = False                       # the page lights the desk under the object
     guess = (70.0, 70.0, 280.0, 280.0)        # object rect until the page says
+    # The pages are designed at 420 pt, almost three lens windows, so Small
+    # was still huge. Half that: Small is a 210 pt window, Large the old Small.
+    base_zoom = 0.5
 
     def __init__(self):
         problem = web_engine_problem()

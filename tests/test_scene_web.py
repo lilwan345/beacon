@@ -473,10 +473,11 @@ def test_window_switches_into_and_out_of_a_web_scene(qapp, tmp_path, monkeypatch
         for _ in range(40):
             w._step_fade(1 / 60)
         assert w.scene_name == "ferro" and isinstance(w.scene, SW.FerroScene)
-        assert (w.width(), w.height()) == (420, 420) and len(made) == 1
+        # web scenes draw at half their 420 pt design size on Size 1 (base_zoom)
+        assert (w.width(), w.height()) == (210, 210) and len(made) == 1
         assert json.loads((tmp_path / "prefs.json").read_text())["scene"] == "ferro"
         w.set_size("medium")
-        assert (w.width(), w.height()) == (630, 630)
+        assert (w.width(), w.height()) == (315, 315)   # Size 1.5 x base_zoom 0.5
         w.force("asking")
         assert w.scene.link.fleet == [{"key": SW.FORCED, "state": "asking", "folder": ""}]
         w.set_live()
@@ -501,7 +502,7 @@ def test_window_switches_into_and_out_of_a_web_scene(qapp, tmp_path, monkeypatch
     try:
         assert w2.scene_name == "lens"
         w2._swap_scene("heliostat")
-        assert isinstance(w2.scene, SW.HeliostatScene) and w2.width() == 630
+        assert isinstance(w2.scene, SW.HeliostatScene) and w2.width() == 315
     finally:
         w2._swap_scene("lens")
         w2.close()

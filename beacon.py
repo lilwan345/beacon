@@ -2409,6 +2409,10 @@ class Scene:
     has nothing of its own to animate."""
     name = ""                 # key in SCENES and in prefs.json
     title = ""                # shown in the menu
+    # Multiplies the Size menu's zoom. A scene designed much larger than the
+    # lens sets it below 1, so "Small" means about the same on-screen size in
+    # every scene.
+    base_zoom = 1.0
 
     # ----- window
     def size(self) -> tuple:
@@ -2722,8 +2726,9 @@ class Beacon(QWidget):
 
     # ----- size
     def _apply_zoom(self):
-        """Size the window and its click mask for the current zoom and scene.
+        """Size the window and its click mask for the current size and scene.
         The drawing itself is zoomed in paintEvent."""
+        self.zoom = SIZES[self.size_name][1] * self.scene.base_zoom
         w, h = self.scene.size()
         self.win_w, self.win_h = round(w * self.zoom), round(h * self.zoom)
         self.setFixedSize(self.win_w, self.win_h)
@@ -2743,7 +2748,7 @@ class Beacon(QWidget):
         if name not in SIZES or name == self.size_name:
             return
         old_zoom, old_size = self.zoom, (self.win_w, self.win_h)
-        self.size_name, self.zoom = name, SIZES[name][1]
+        self.size_name = name
         self._apply_zoom()
         x, y = self.scene.resized((self.x(), self.y()), old_zoom, self.zoom, old_size,
                                   (self.win_w, self.win_h))
