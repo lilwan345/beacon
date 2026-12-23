@@ -21,6 +21,11 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+# The hashes were recorded on macOS, the platform Beacon runs on. Qt rounds a
+# few pixels differently elsewhere, so an exact comparison only means something here.
+golden_mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="pixel hashes recorded on macOS")
+
+
 def _check_golden(render):
     want = json.loads(lens_cases.GOLDEN.read_text())
     got = dict(lens_cases.cases(render))
@@ -28,11 +33,13 @@ def _check_golden(render):
     assert [k for k in got if got[k] != want[k]] == []
 
 
+@golden_mac_only
 def test_lens_render_scene_is_pixel_identical(qapp):
     """render_scene draws exactly what it drew before scenes existed."""
     _check_golden(B.render_scene)
 
 
+@golden_mac_only
 def test_lens_scene_is_pixel_identical(qapp):
     """...and so does the Lens scene, the path the window paints through."""
     _check_golden(B.LensScene().render)
@@ -240,7 +247,9 @@ def test_door_placement_matches_the_spec(qapp, n):
     assert [d.x for d in doors] == pytest.approx(CENTRES[n])
     assert [d.hinge for d in doors] == HINGES[n]
     cols = [(lo, hi) for _, lo, hi in D.columns(row)]
-    assert cols == pytest.approx(COLUMNS[n])
+    assert len(cols) == len(COLUMNS[n])
+    for got, want in zip(cols, COLUMNS[n]):
+        assert got == pytest.approx(want)
     assert all(hi - lo >= 28 for lo, hi in cols)
 
 

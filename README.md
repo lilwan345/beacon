@@ -167,7 +167,8 @@ Run the tests with `QT_QPA_PLATFORM=offscreen python3 -m pytest tests/` (needs
 `pip install pytest`). The 258 tests don't need a screen. They cover state
 detection, the false-alarm guard, markers and clicks, all the looks, the hook,
 and that the installer keeps a backup, can run twice safely and uninstalls
-cleanly. CI runs them on every push.
+cleanly. CI runs them on every push, except two exact pixel comparisons that only
+run on a Mac.
 
 ## If I keep going
 
