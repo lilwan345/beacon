@@ -1,169 +1,144 @@
-# BEACON — a tiny lighthouse for your AI
+# BEACON, a tiny lighthouse for your AI
 
 > When Claude needs you, the beacon turns to you.
 > 它需要你时,光会转向你。
 
+[![tests](https://github.com/lilwan345/beacon/actions/workflows/tests.yml/badge.svg)](https://github.com/lilwan345/beacon/actions/workflows/tests.yml)
+![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)
+![Python](https://img.shields.io/badge/python-3.9%2B-3776ab)
+![PySide6](https://img.shields.io/badge/UI-PySide6-41cd52)
+[![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 <p align="center">
-  <img src="assets/states@2x.png" alt="Beacon's six states — working, asking, idle, done, confused, resting" width="860">
+  <img src="assets/demo.gif" alt="Beacon: a white beam sweeps while Claude works, then the light turns amber and faces you" width="480">
 </p>
 
-A small dark glass lens, 112 pt across, that floats above all your windows
-(even fullscreen apps) and mirrors your **Claude Code** state in real time.
-Inside it, one lighthouse stands on a low rock at sea at night. Not a pet and
-not a dashboard — **a calm object you read from the corner of your eye**.
+When Claude Code stops to ask you something it just waits, and if you're in
+another window you might not notice for a while. Beacon is a little lighthouse
+in a black glass lens that floats above all your windows (even fullscreen
+apps) and shows what your agent is doing. When the agent needs you, the light
+turns toward you.
+
+<p align="center">
+  <img src="assets/states@2x.png" alt="Beacon's six states: working, asking, idle, done, confused, resting" width="860">
+</p>
 
 | Claude Code | In the lens |
 |---|---|
-| **working** | a near-black navy night; a soft white beam sweeps round once every 6 s |
-| **asking** | **black; the beam swings round, settles facing you, and lays an amber path of light across the water toward you. One bell.** |
-| **idle** | dark slate; one steady lamp and a crisp horizon. Completely still |
-| **done** | a crisp silver dawn along the horizon for a few seconds |
-| **confused** | a thin grey fog; the lamp stutters for a moment, then holds dim |
-| **resting** | no session open: lamp off, a few fixed stars, the lens dims and shrinks a little |
+| **working** | a dark navy night, a soft white beam sweeps round every 6 seconds |
+| **asking** | **black. The beam swings round to face you and lays an amber path across the water, and a ship's bell rings once** |
+| **idle** | one steady lamp and a clear horizon, completely still |
+| **done** | a silver dawn along the horizon for a few seconds |
+| **confused** | thin grey fog, the lamp stutters and then holds dim |
+| **resting** | no session open. Lamp off, a few stars, and the lens dims a little |
 
-### The moment that matters — *asking*
+### The moment that matters: *asking*
 
-When Claude hits a question or a permission prompt, the beam stops sweeping,
-swings round and **settles facing you** on a spring, the lamp's halo tightens
-and heats up, and an amber path of light unrolls across the water straight
-down to you. The bezel warms right under it, and a ship's bell rings once, at
-the moment the beam faces you. Then it is still. No pulsing, no breathing, no
-repeating sound — just a faint shimmer on the water until you answer.
-
-<p align="center">
-  <img src="assets/asking@2x.png" alt="The asking state — the beam turns to you and lays an amber path across the water" width="440">
-</p>
-
-### Several sessions at once — markers on the bezel
-
-With two or more Claude Code sessions open, each one gets a small capsule
-marker set into the lower arc of the bezel: a white capsule while it works, a
-short dim dot while it waits for you, amber when it needs you. The lens still
-shows the overall state; the markers tell you **which** session it is. When
-one starts asking, the whole row turns like a bezel ring until its marker
-sits at 6 o'clock, right under the amber path, so beam, path and marker all
-point the same way. **Hover** a marker to see its folder, **click** it to jump
-straight to that session's terminal.
+When Claude hits a question or a permission prompt, the beam stops sweeping
+and **turns to face you**. The lamp heats up, an amber path of light runs
+across the water straight down to you, and the bell rings once. Then it just
+stays like that until you answer. Which is kind of exactly what lighthouses
+are for.
 
 <p align="center">
-  <img src="assets/fleet@2x.png" alt="Three sessions as markers on the bezel; the asking one sits at 6 o'clock under the light path, with its hover label" width="560">
+  <img src="assets/asking@2x.png" alt="The asking state: the beam turns to you and lays an amber path across the water" width="440">
 </p>
 
-### Scenes — Lens or Doorway
+### A few sessions at once
 
-The lens is one look. **Scene ▸ Doorway** in the menu-bar menu swaps it for
-a second one, live, with a short fade: a matte black slab of wall set flush
-into the right (or, after a drag, left) edge of the screen, with one plain
-door per session. You read it like a quiet house at night, by the light
-under each door: a bright line and drifting shadows while Claude works, a
-dimmer line when it's idle, the door left a crack open when a turn is done,
-ajar and dark on an error. When Claude needs you, that door swings open
-toward you and the doorway fills with amber light, landing on the same
-moment as the bell. Same states, same arming, same clicks; only the look
-changes. The choice is remembered, and Size works for both.
+If you have two or more Claude Code sessions going, each one gets its own
+little marker on the rim: white while it works, a dim dot while it waits for
+you, amber when it needs you. The lens still shows the overall state and the
+markers tell you **which** session it is. When one starts asking, the row turns
+until its marker sits right under the light. **Hover** a marker to see its
+folder, **click** it to jump to that session's terminal.
 
 <p align="center">
-  <img src="assets/doorway/states@2x.png" alt="The Doorway scene's six states — working, asking, idle, done, confused, resting" width="860">
+  <img src="assets/fleet@2x.png" alt="Three sessions as markers on the rim, the asking one right under the light with its label" width="560">
 </p>
 
-Each scene is a small object (`Scene` in `beacon.py`) that owns its window
-size, click mask, screen position, drawing and hit areas, so the state logic
-(`Lens`) never changes for a new look. The Doorway lives in
-`scene_doorway.py`.
+### Other looks
 
-### Web scenes — Ferro and Heliostat
+The lens is the default. The **Scene** menu has three more, and they all follow
+the same rules, sounds and clicks:
 
-Two more looks in the same Scene menu are drawn by WebGL2 pages instead of
-QPainter. **Ferro** is a pool of black ferrofluid in a basalt vessel sitting
-on the bottom edge of the screen; when Claude needs you it climbs into a
-spire that turns to face you and flashes gold. **Heliostat** is a round
-instrument of hexagonal mirrors in the bottom-right corner; when Claude
-needs you every mirror tips dark, then they turn back from the rim inward
-until the centre one aims the sun at you. One magnet (Ferro) or one slice
-of the disc (Heliostat) per session. Clicks, hover labels, the bell, Size
-and dragging work as in the other scenes.
+- **Doorway**, a black slab on the edge of the screen with one door per
+  session. When Claude needs you, that door swings open and the light spills
+  out.
+- **Ferro**, a pool of black ferrofluid that climbs into a spire and turns to
+  you.
+- **Heliostat**, a disc of small mirrors that aims the sun at you.
 
-The pages live in `web/ferro/` and `web/heliostat/` and run in a transparent
-Qt WebEngine view inside the Beacon window (`scene_web.py`), so they need
-PySide6 with Qt WebEngine (the normal `pip install PySide6` includes it).
-They cost more than the lens: about 300 MB more memory (about 420 MB in all
-against the lens's 125 MB; some 150 MB of it stays loaded until Beacon
-restarts, even after you go back to the lens), 6–13 % of one core when
-idle, and roughly 15–25 % while working or during a question's
-entrance, where the lens uses about 1 % at rest (measured on an M4 Pro
-MacBook at Size large; details in [docs/WEB_SCENES.md](docs/WEB_SCENES.md)).
-A question left open slows to about 30 fps after its entrance. Choosing
-Lens or Doorway again drops the page. If Qt WebEngine or WebGL2 is missing,
-or a page fails to load, Beacon prints one line and goes back to the lens.
-Design rule 5 below (all light clipped to the object) is the lens's and the
-Doorway's; the web scenes keep their glow, which is why they are allowed to
-spill outside the object.
+Ferro and Heliostat are WebGL pages, so they're heavier: about 300 MB more
+memory than the lens. Numbers are in [docs/WEB_SCENES.md](docs/WEB_SCENES.md).
 
-## Design
+<p align="center">
+  <img src="assets/doorway/states@2x.png" alt="The Doorway scene's six states" width="860">
+</p>
 
-1. **The metaphor is the function.** A lighthouse exists to signal
-   "you're needed here." The asking moment isn't an emote — it's the
-   building doing the one thing lighthouses do: it turns its light on you.
-2. **Black first, one accent.** Every state is a near-black night; amber
-   means *asking* and appears nowhere else. Each state differs from every
-   other in at least two of brightness, the shape of the light and the kind
-   of motion, never by colour alone, so idle vs resting and working vs idle
-   read in peripheral vision.
-3. **Calm.** Idle and resting don't move at all (and cost no CPU: drawing
-   stops). Asking settles and goes still. States crossfade over 1.2 s, and
-   motion is springs settling, never a loop.
-4. **Never a false alarm.** Asking has to hold for a full second before the
-   lens reacts, so a prompt that resolves itself plays nothing. Asking again
-   within 30 s is a quiet entrance with no bell, and there is never more than
-   one bell a minute. A question stops calling as soon as you approve it (the
-   approved command starts), click it, or its Claude Code process quits.
-5. **Light-background safety by construction.** Every glow is clipped to the
-   glass or the bezel. The only thing outside the object is a faint black
-   shadow, so it looks right over a white page, a dark terminal or a busy
-   wallpaper (a test checks every state for this).
-6. **Reads your real agent state.** A small Claude Code hook
-   (`hooks/beacon_hook.py`) writes one JSON file per session to
-   `~/.ai-desktop-toy/sessions/`; Beacon aggregates across concurrent
-   sessions: asking is sticky, a transcript-freshness guard kills false
-   "asking", and priority runs asking > confused > working > done > idle >
-   resting. Every rule and timeout is in [docs/STATE_RULES.md](docs/STATE_RULES.md).
-7. **Precision over recall.** Only a real permission prompt or a question to
-   you becomes *asking*, and only an API error ending the turn becomes
-   *confused*; a failing test or an idle reminder never cries wolf. One false
-   alarm and an ambient tool gets closed for good.
+## How it works
+
+```mermaid
+flowchart LR
+    A["Claude Code<br/>lifecycle events"] -- "event JSON on stdin" --> B["hooks/beacon_hook.py"]
+    B -- "one file per session,<br/>atomic write" --> C["~/.ai-desktop-toy/sessions/*.json"]
+    C -- "polled" --> D["effective state per session<br/>(staleness windows +<br/>transcript-freshness guard)"]
+    D -- "asking > confused > working<br/>> done > idle > resting" --> E["light in the lens +<br/>one marker per session"]
+```
+
+The hook only uses Python's standard library, prints nothing and always exits
+0, so even if it has a bug it can't get in Claude's way. Each session's raw
+state gets turned into an *effective* one. A "working" file with no new
+activity fades to idle. An "asking" file keeps counting until the transcript
+shows that question was answered, or you click it, or that session closes.
+Every rule and timeout is in [docs/STATE_RULES.md](docs/STATE_RULES.md).
+
+## Why it looks like this
+
+1. **The metaphor is the function.** A lighthouse is literally there to say
+   "you're needed here". So the asking moment isn't a cute animation, it's the
+   building doing its one job.
+2. **Black first, one color.** Every state is a dark night, and amber only ever
+   means Claude needs you. The states also differ in shape and motion, so you
+   can tell them apart without relying on color.
+3. **Calm.** It's an object, not a pet. Idle and resting don't move at all, and
+   asking settles and goes still. You glance at it from the corner of your eye
+   and it never begs for attention.
+4. **Safe on light backgrounds.** Every glow in the lens stays on the glass or
+   the rim. Nothing bright ever touches your wallpaper, so it can't leave a
+   halo on a white page.
+5. **Precision over recall.** Only a real permission prompt or a question to
+   you counts as *asking*, and only an API error that ends the turn counts as
+   *confused*. A failing test or an idle reminder never sets it off. One false
+   alarm and people close an ambient tool for good. A prompt also has to hold for
+   a full second before the light turns.
 
 ## Run
 
-**Requires:** macOS · Python 3.9+ · PySide6 and pyobjc (`pip install -r requirements.txt`)
+**You need:** macOS · Python 3.9+ · PySide6 and pyobjc (`pip install -r requirements.txt`)
 
 ```bash
 python3 hooks/install.py   # once: registers the hook in ~/.claude/settings.json
 ./run.sh                   # or: python3 beacon.py
 ```
 
-The installer backs up `settings.json` first, leaves your other hooks alone,
-and is safe to re-run (`--dry-run` to preview, `--uninstall` to remove). New
-Claude Code sessions pick the hook up. If other hooks already write
-`~/.ai-desktop-toy/sessions/`, it leaves them in charge and changes nothing.
-To try it safely first: `python3 hooks/install.py --dry-run --settings <a copy>`.
+The installer backs up `settings.json` first, doesn't touch your other hooks
+and is fine to run more than once (`--dry-run` to preview, `--uninstall` to
+remove it). New Claude Code sessions pick up the hook. If some other hook is
+already writing `~/.ai-desktop-toy/sessions/`, it leaves that one in charge and
+changes nothing.
 
-- **Drag** to move (position persists to `~/.beacon/window.json`). It
-  starts in the bottom-right corner
-- **Click the lens** to jump to the session that needs you. With exactly one
-  session open, it jumps to that one; otherwise, when nothing is asking, a
-  click does nothing at all. **Click a marker** to jump to that session.
-  Clicking a session that needs you also tells Beacon you're on your way, so
-  the amber goes out
-- **Hover a marker** to see its folder name and state. The row holds still
-  while your pointer is near, so a click lands on the marker you aimed at
-- **Menu-bar icon** (a small monochrome ring that mirrors the state; the
-  reliable controls, since an accessory window never gets key focus on
-  macOS): Show/Hide · Live · **Tour** (cycles all six states, 6 s each) ·
-  **Force state** submenu · **Sound** (alerts only — the default, one bell
-  when Claude needs you · all — plus a soft chime when a turn is done · off;
-  remembered) · Quit. The current mode is ticked
-- Keys (`1-6` force working, asking, idle, done, confused, resting; `0` live,
-  `T` tour, `ESC` hide) exist but only work where the window can take focus
+- **Drag** it to move it (the position gets saved in `~/.beacon/window.json`)
+- **Click the lens** to jump to the session that needs you. **Click a marker**
+  to jump to that one instead. If nothing is asking and you have a few sessions
+  open, a click does nothing
+- **Menu-bar icon** (a small ring) is the reliable way to control it, because on
+  macOS an accessory window never gets keyboard focus: Show/Hide · Live ·
+  **Tour** (cycles through all six states, 6s each, so you can watch the whole
+  thing hands-free) · **Force state** · **Scene** · **Size** · **Sound** (alerts
+  only · all · off, it remembers) · Quit. The current mode has a check mark
+- Keys (`1-6` force, `0` live, `T` tour, `ESC` hide) exist but they only work
+  where the window can get focus
 
 ## Stopping it
 
@@ -174,33 +149,28 @@ pkill -f beacon.py
 ## Files
 
 ```
-beacon.py   everything: state detection, sound synth, palettes, the lens
-            animation, renderer, widget. Stdlib + PySide6 (+ pyobjc on macOS
-            to float above all).
-scene_web.py  hosts the web scenes (Ferro, Heliostat) in a Qt WebEngine view
-web/        the scene pages: ferro/, heliostat/, and _stub/ (a plain stand-in
-            page for tests and tools/web_harness.py)
-docs/       STATE_RULES.md — what triggers each state, and every timeout
-            WEB_SCENES.md — the page contract and how the host works
-hooks/      beacon_hook.py (the Claude Code hook, stdlib only) + install.py
-run.sh      launcher
-tools/      render_shots.py — regenerates the README images offscreen
-            (--compare DIR also writes the design-review frames)
-            bench_render.py — measures the cost of a frame (about 1 ms)
-            web_harness.py — runs one scene alone on the built-in display
-            for a few seconds with made-up sessions, saves frames, exits
-tests/      headless tests: detection, markers, clicks, the asking entrance,
-            sound, glow safety, hook, installer (pytest)
-assets/     the rendered state images
-~/.beacon/  its own prefs + generated sounds (where it writes; a click on a
-            VS Code session also writes ~/.ai-desktop-toy/focus_request.json)
+beacon.py         state detection, sound, the lens and the window
+scene_doorway.py  the Doorway look
+scene_web.py      runs the WebGL looks in a Qt WebEngine view
+web/              the WebGL pages: ferro/, heliostat/
+hooks/            beacon_hook.py (the Claude Code hook, stdlib only) + install.py
+docs/             STATE_RULES.md and WEB_SCENES.md
+tools/            render_shots.py regenerates the README images offscreen
+tests/            headless tests (pytest)
+assets/           the rendered images
+run.sh            launcher
+~/.beacon/        its own prefs + generated sounds. A click on a VS Code session
+                  also writes ~/.ai-desktop-toy/focus_request.json
 ```
 
-Run the tests with `QT_QPA_PLATFORM=offscreen python3 -m pytest tests/`
-(needs `pip install pytest`).
+Run the tests with `QT_QPA_PLATFORM=offscreen python3 -m pytest tests/` (needs
+`pip install pytest`). The 258 tests don't need a screen. They cover state
+detection, the false-alarm guard, markers and clicks, all the looks, the hook,
+and that the installer keeps a backup, can run twice safely and uninstalls
+cleanly. CI runs them on every push.
 
-## If this were a real product (next)
+## If I keep going
 
-- The question itself in the hover label ("Bash: npm run build"). That means
-  writing command text to disk, so it needs secrets stripped out first.
-- A light-mode bezel for people who keep a white desktop.
+- Show the question itself when you hover, like "Bash: npm run build". That
+  means writing command text to disk, so secrets would have to come out first.
+- A light rim for people who keep a white desktop.
